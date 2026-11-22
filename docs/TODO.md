@@ -333,6 +333,25 @@ reply layout, and answer with real data.
     0x10240650 (a move that does not) clears it. In both clients it was on right after spawning, off 0.7 s
     later, and stayed off while walking on flat ground, so G mostly answers nothing. Not yet known whether
     this is how the client always behaves or something the emulator sends (own moves are not echoed back).
+- [ ] Offline reading 2026-11-21 (tools/vehprobe.js logs all of it once a second, to run next time in the game):
+  - Ground: NxPhysics::MoveController (Engine.dll 0x1015aef0) moves the robot by its velocity (robot +0x35c, y
+    +0x360) and pulls it down (y -= 10 x dt, kept within -100..100) only when the controller's gravity (+4) is above
+    0. Down contact calls OnEnterLand and sets y to -10, no down contact calls OnLeaveLand. The gravity is robot +0x17c
+    = Robot::ComputerTotalMass (the parts' "Mass": Walker body 0, combat armor 100, core 50), given when the
+    controller is made (loadResource, after WriteSystemPartSnapshot adds the parts; Revived makes one only if there
+    is none and sets the ground bit). GS_Robot_Skill 50132 ends with SetVelocity, so it sets y to 0 (SetUpSpeed
+    before it also writes +0x360). With gravity on, the robot should land again within a few frames. Since the bit
+    stayed off, check the mass and the controller gravity in game.
+  - Cavy: the raycast vehicle's push (Game.dll 0x101579f0) counts only wheels that touch the ground (wheel +0x90,
+    from the physics contact report) and have HasForce (wheel +0xc4; the Cavy's back wheels have it). With none, the
+    push is 0. The impulse is ImpluseForwardMin + (ImpluseForward - min) x accel. So the lead is the back wheels not
+    touching: wheel Height 1.2, Size 0.8, fitted at y 1.2..1.6 above the vehicle's origin.
+  - Seat keys: IEstabController::UpdateInput answers F1 / F2 / F3 only when the character's +0x108 has bit 0x200
+    (no other code reads that bit). Only GS_Character_Set_BaseInfo (19,30040) writes +0x108; the emulator sends it 0,
+    and never sends 30040 for the player's own character (it would wipe the loadout presets). Then it picks the
+    previous / next free seat whose RobotLimit fits, and RequestChangeSeat sends (9,40323) u32 vehicle | u32 seat
+    index. SEAT_FLAG in the probe sets the bit to try it. If that works, the bit has to come with the character some
+    other way (or 30040 with the presets sent again).
 - [x] Request read in game 2026-11-03: u8 period (1 Total, 2 Monthly, 3 Weekly, 4 Daily) | u32 first row | u32 rows
       (20); Shooting (15100) has one more u8 in front. My place: u32 character id | u8 period. The u32 after the camp
       byte is a team id: anything but 0 makes the client ask UpdateTeamInfo (15,15023) once per row, so 0 is sent
