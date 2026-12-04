@@ -35,19 +35,55 @@ def system_part(**kw):
     return world_object(**kw) + struct.pack("<II", 0, 0)
 
 
-def robot_body(**kw):
-    """RobotBody::WriteSnapshot (0x10261ed0): SystemPart | 7 x u32"""
-    return system_part(**kw) + struct.pack("<7I", *([0] * 7))
+# The robot parts' own fields. Each part's OnCreate fills them from its flyweight, and the snapshot overwrites them, so
+# they must carry the flyweight's values (body_stats etc. below). Zeros, sent until 2026-12-04, gave a body
+# MaxAngleClimb 0: the physics controller's slope limit became cos 0 = 1, so almost no ground counted as ground, the
+# robot's on-ground bit (robot +0x19c 0x80) was off nearly all the time and G (board a vehicle) did nothing. They
+# also zeroed NormalSpeed / JumpSpeed (hence GS_Robot_Skill 50132 was needed to walk) and the armor's radar ranges.
+DIVE_TIME = 30.0     # RobotBody +0xd8 GetDiveTime: not in the XML; the client's flyweight has 30 (real client 2026-12-04)
+CORE_ARMOR = 100.0   # RobotCore +0xc4: not in the XML; BasicCore's flyweight has 100 (real client 2026-12-04)
 
 
-def robot_armor(**kw):
-    """RobotArmor::WriteSnapshot (0x10261a10): SystemPart | 5 x u32"""
-    return system_part(**kw) + struct.pack("<5I", *([0] * 5))
+def body_stats(v):
+    """RobotBody::WriteSnapshot (0x10261ed0) after SystemPart, from the body flyweight's fields v (name -> text):
+    u32 SecondarySlotCount (+0xc0) | f32 MaxArmor | f32 RecoverArmor | f32 NormalSpeed | f32 JumpSpeed
+    | f32 MaxAngleClimb (+0xd4) | f32 DiveTime (+0xd8)."""
+    return struct.pack("<I6f", int(v.get("SecondarySlotCount") or 0), float(v.get("MaxArmor") or 0),
+                       float(v.get("RecoverArmor") or 0), float(v.get("NormalSpeed") or 0),
+                       float(v.get("JumpSpeed") or 0), float(v.get("MaxAngleClimb") or 45), DIVE_TIME)
 
 
-def robot_core(**kw):
-    """RobotCore::WriteSnapshot (0x10262220): SystemPart | 2 x u32"""
-    return system_part(**kw) + struct.pack("<2I", 0, 0)
+def armor_stats(v):
+    """RobotArmor::WriteSnapshot (0x10261a10) after SystemPart: u32 SecondarySlotCount (+0xc0) | f32 MaxArmor
+    | f32 RecoverArmor | u32 RadirRange (+0xcc) | u32 RadirEnermyRange (+0xd0)."""
+    return struct.pack("<I2fII", int(v.get("SecondarySlotCount") or 0), float(v.get("MaxArmor") or 0),
+                       float(v.get("RecoverArmor") or 0), int(v.get("RadirRange") or 0),
+                       int(v.get("RadirEnermyRange") or 0))
+
+
+def core_stats(v):
+    """RobotCore::WriteSnapshot (0x10262220) after SystemPart: f32 MaxPower (+0xc0) | f32 core armor (+0xc4)."""
+    return struct.pack("<2f", float(v.get("MaxPower") or 0), CORE_ARMOR)
+
+
+DEFAULT_BODY = body_stats({"MaxArmor": 100, "RecoverArmor": 4, "NormalSpeed": 8, "JumpSpeed": 5})  # Walker_Body
+DEFAULT_ARMOR = armor_stats({"SecondarySlotCount": 2, "MaxArmor": 100, "RadirRange": 200, "RadirEnermyRange": 100})
+DEFAULT_CORE = core_stats({"MaxPower": 800})  # BasicCore
+
+
+def robot_body(stats=DEFAULT_BODY, **kw):
+    """RobotBody::WriteSnapshot (0x10261ed0): SystemPart | body_stats"""
+    return system_part(**kw) + stats
+
+
+def robot_armor(stats=DEFAULT_ARMOR, **kw):
+    """RobotArmor::WriteSnapshot (0x10261a10): SystemPart | armor_stats"""
+    return system_part(**kw) + stats
+
+
+def robot_core(stats=DEFAULT_CORE, **kw):
+    """RobotCore::WriteSnapshot (0x10262220): SystemPart | core_stats"""
+    return system_part(**kw) + stats
 
 
 def func_power(energy=5000.0, hyper=100.0, change_rate=0.25, max_energy=5000.0, can_generate=False,
@@ -108,23 +144,36 @@ def controlled_establishment(functions, seats, pos=(0.0, 0.0, 0.0), rot=IDENTITY
     return out + struct.pack("<IfI", 0, 0.0, 0) + struct.pack("<12f", *([0.0] * 12))
 
 
-# What each kind of vehicle adds after ControlledEstab (its WriteSnapshot, all bounds-checked):
+# What each kind of vehicle adds after ControlledEstab (its WriteSnapshot, all bounds-checked). Each ends with a
+# power block that goes to the physics vehicle: f32 mass (the actor's) then the most push forward / backward / ...
+# Every kind's OnCreate fills it from the flyweight first, and the snapshot overwrites it only when the bytes are
+# there. Zeros (sent until 2026-12-04) left the Cavy with no forward push: it never moved (real client).
+#   wheel   WheelVehicle 0x102bac10:   u32 | u32 | u8 | f32 Mass | f32 ImpluseForward | f32 ImpluseBackward
+#   tracked PedrailVehicle 0x10027b4c: the same
+#   hover   SuspendVehicle 0x100198e4: u32 | u32 | u8 | 4 x f32 (its flyweight fields are not in XML order there)
+#   air     AircraftVehicle 0x100197d6: 3 x u32 | 5 x f32
+# Only wheel and tracked carry it (vehicle(power=...)); hover and air leave it out and keep the client's own.
 VEHICLE_TAILS = {
-    "wheel": struct.pack("<IIB3f", 0, 0, 0, 0.0, 0.0, 0.0),    # WheelVehicle 0x102bac10: u32 | u32 | u8 | vec3
-    "tracked": struct.pack("<IIB3f", 0, 0, 0, 0.0, 0.0, 0.0),  # PedrailVehicle (0x10027b4c): u32 | u32 | u8 | vec3
-    "hover": struct.pack("<IIB4f", 0, 0, 0, 0.0, 0.0, 0.0, 0.0),  # SuspendVehicle (0x100198e4): u32 | u32 | u8 | 16 bytes
-    "air": struct.pack("<III", 0, 0, 0),                       # AircraftVehicle (0x100197d6): 3 x u32
+    "wheel": struct.pack("<IIB", 0, 0, 0),
+    "tracked": struct.pack("<IIB", 0, 0, 0),
+    "hover": struct.pack("<IIB", 0, 0, 0),
+    "air": struct.pack("<III", 0, 0, 0),
 }
+POWER_KINDS = ("wheel", "tracked")  # kinds whose power block is (Mass, ImpluseForward, ImpluseBackward)
 
 
 NO_NATION = 0xFFFFFFFF  # -1: an establishment anyone may use
 
 
-def vehicle(kind, seats, pos=(0.0, 0.0, 0.0), rot=IDENTITY, nation=NO_NATION, hp=2500):
+def vehicle(kind, seats, pos=(0.0, 0.0, 0.0), rot=IDENTITY, nation=NO_NATION, hp=2500, power=None):
     """A vehicle of a kind in VEHICLE_TAILS: ControlledEstab with its seats, then the kind's own fields.
     nation (+0x6c): Establishment::RequestBoard (0x1028f8f0) lets a character in only when it equals the
-    character's nation (+0x30) or is -1 (real client 2026-11-20: 0 refused everyone)."""
-    return controlled_establishment([], seats, pos=pos, rot=rot, nation=nation, hp=hp) + VEHICLE_TAILS[kind]
+    character's nation (+0x30) or is -1 (real client 2026-11-20: 0 refused everyone).
+    power: (mass, most push forward, most push backward) for a wheel or tracked vehicle; None leaves it out."""
+    tail = VEHICLE_TAILS[kind]
+    if power is not None and kind in POWER_KINDS:
+        tail += struct.pack("<3f", *power)
+    return controlled_establishment([], seats, pos=pos, rot=rot, nation=nation, hp=hp) + tail
 
 
 def armor_info(hp=1000, cur=None):

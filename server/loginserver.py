@@ -343,6 +343,16 @@ def load_robots():
         except (ET.ParseError, ValueError, AttributeError, TypeError):
             continue
     out = {}
+    for oid, v in vals.items():  # each part's own snapshot fields (snapshots.body_stats etc.)
+        try:
+            if "NormalSpeed" in v:
+                PART_STATS[oid] = snapshots.body_stats(v)
+            elif "RadirRange" in v:
+                PART_STATS[oid] = snapshots.armor_stats(v)
+            elif "MaxPower" in v:
+                PART_STATS[oid] = snapshots.core_stats(v)
+        except (ValueError, struct.error):
+            continue
     for oid, v in vals.items():
         try:
             body, armor, core = int(v["FIDRobotBody"]), int(v["FIDRobotArmor"]), int(v["FIDRobotCore"])
@@ -357,6 +367,7 @@ def load_robots():
 
 
 ROBOT_BODY = {}
+PART_STATS = {}  # body / armor / core flyweight -> its snapshot fields after SystemPart
 ROBOTS = load_robots()
 # Heavy robots (RobotArmorType 2 bodies) are built with their body slot and a weapon made for that body (before, with
 # no slot at all, the client crashed). Real client 2026-11-06: Intercessor, RockStone and Jaguar spawn and fire; the
@@ -2619,9 +2630,7 @@ class Session:
         # Reply read by CGS_CharacterQuickSuite_Observer (0x10401eb0): u32 n | n x (u32 preset id | str text), the text
         # as the client saved it with 14005. The client parses it itself (name and numbers, space separated).
         cid = struct.unpack_from("<I", msg.body)[0] if len(msg.body) >= 4 else None
-        suites = STORE.suites(cid) if self.own_character(cid) else {}
-        self.reply(msg, struct.pack("<I", len(suites)) + b"".join(struct.pack("<I", k) + wstr(v)
-                                                                  for k, v in sorted(suites.items())))
+        self.reply(msg, quick_suites_body(cid if self.own_character(cid) else None))
 
     def on_save_quick_suite(self, msg):
         # CGS_SaveCharacterQuickSuite (14,14005), request (sent from Game.dll 0x106afdb0): u32 preset id | str text,
@@ -4623,6 +4632,7 @@ def join_match(server, peer):
     peer.player_hp, peer.player_dead = float(PLAYER_HP), False
     peer.sent_vel = peer.want_vel = None  # relive_on sends everyone 0
     peer.trigger, peer.kills, peer.deaths, peer.fire, peer.steer = 0, 0, 0, None, 0
+    peer.seat_keys = False  # set once base info has given the seat-key bit (board_vehicle)
     peer.equip_slot = 1  # the weapon slot in hand (0 = put away)
     peer.player_kills = 0  # target robots do not count towards a round
     peer.aim_shots, peer.aim_hits, peer.aim_warned = 0, 0, False
@@ -4639,7 +4649,8 @@ def join_match(server, peer):
     # No GS_Character_Set_BaseInfo (19,30040) for the player's own character: it already exists from the hall, and
     # the observer (0x1035fab0) copies a fresh character over an existing one, which empties the loadout presets
     # (+0xd8, filled only by the hall's 14004) and the GM byte. Real client 2026-11-06: without it the battle Robot
-    # Roof lists the presets. Other players' characters are new on each client, so they still get it.
+    # Roof lists the presets. Other players' characters are new on each client, so they still get it. The seat keys
+    # need a bit only 30040 carries, so it is sent on boarding a vehicle with more than one seat (board_vehicle).
     # take up the weapon (the client ignores the hotkeys for the first seconds after spawning), then Revived:
     # first-person view (robot +0x308), the only view the weapons fire in
     send_game_event(server, peer, 19, 50105, struct.pack("<Iii", rid, 1, -1))
@@ -4723,6 +4734,32 @@ BOARD_REACH = 20.0  # how far from a vehicle a player may get in (its BoardLoc p
 UNBOARD_OFFSET = (-4.0, 1.0, 0.0)  # where a player is put on getting out, from the vehicle
 
 
+def load_vehicle_power():
+    """Vehicle flyweight id -> (Mass, ImpluseForward, ImpluseBackward) from data/flyweights/Vehicle: the power block a
+    wheel or tracked vehicle's snapshot carries (snapshots.VEHICLE_TAILS)."""
+    import xml.etree.ElementTree as ET
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "flyweights", "Vehicle")
+    out = {}
+    for f in os.listdir(root) if os.path.isdir(root) else []:
+        try:
+            d = ET.parse(os.path.join(root, f)).getroot()
+            v, key = {}, None
+            for el in d.find("FileData"):
+                if el.tag == "DataInfo":
+                    key = el.get("DataName")
+                elif key and key not in v:
+                    v[key] = el.get("data") or ""
+            power = tuple(float(v[k]) for k in ("Mass", "ImpluseForward", "ImpluseBackward"))
+            if all(map(math.isfinite, power)):
+                out[int(d.find("FileInfo/Info").get("ObjectID"))] = power
+        except (ET.ParseError, ValueError, KeyError, AttributeError, TypeError, IsADirectoryError, PermissionError):
+            continue
+    return out
+
+
+VEHICLE_POWER = load_vehicle_power()
+
+
 def add_test_vehicle(m):
     """MW_TEST_VEHICLE: the test vehicles, parked in a row near the match's spawn point."""
     x, y, z = m.bf["spawn"]
@@ -4739,7 +4776,7 @@ def show_vehicle(server, peer, v):
     seats = [(fw, v["id"] + 1 + i, snapshots.seat(i, occupant.player_rid if occupant else -1))
              for i, (fw, occupant) in enumerate(zip(v["seat_fws"], v["seats"]))]
     send_game_event(server, peer, 19, 50001, struct.pack("<III", 0, v["fw"], v["id"])
-                    + snapshots.vehicle(v["kind"], seats, pos=v["pos"]) + b"\x00")
+                    + snapshots.vehicle(v["kind"], seats, pos=v["pos"], power=VEHICLE_POWER.get(v["fw"])) + b"\x00")
 
 
 def vehicle_seat(m, body):
@@ -4768,6 +4805,15 @@ def board_vehicle(server, peer, body):
             return log(f"[game] {peer.name} could not board: {body[4:12].hex()}")
         v["seats"][i], peer.vehicle = peer, (v["id"], i)
         m.broadcast(19, 50320, struct.pack("<III", peer.player_rid, v["id"], i))
+        if len(v["seats"]) > 1 and not getattr(peer, "seat_keys", False):
+            # The seat keys (F1-F3) work only with CHAR_SEAT_KEYS in the character's +0x108, which only base info
+            # (19,30040) writes. It also empties the Robot Roof presets for the rest of the battle: the client asks
+            # for them only in the hall, and 30040 overwrites the whole character info, presets included (Game.dll
+            # 0x1035fd8c; the gate connection does not take catalog 19, real client 2026-12-04). So only when needed.
+            peer.seat_keys = True
+            send_base_info(server, peer, peer.cid, peer.name, peer.player_rid, peer.kills, peer.deaths,
+                           rank_for(STORE.stats(peer.cid).get("honor", 0)), nation_of(peer.cid),
+                           getattr(peer, "gm_level", 0) > 0, division_of(peer.cid) or NO_TEAM, flags=CHAR_SEAT_KEYS)
     log(f"[game] {peer.name} boarded vehicle {v['id']} seat {i}")
 
 
@@ -5363,7 +5409,16 @@ def nation_of(cid):
     return nation if nation in NATIONS else 0
 
 
-def send_base_info(server, peer, cid, name, rid, kills=0, deaths=0, rank=0, nation=0, gm=False, team=NO_TEAM):
+CHAR_SEAT_KEYS = 0x200  # character +0x108: IEstabController::UpdateInput answers F1-F3 only with this bit
+
+
+def quick_suites_body(cid):
+    """Loadout presets (Robot Roof) as CGS_CharacterQuickSuite (14,14004) answers them: u32 n | n x (u32 id | str)."""
+    suites = STORE.suites(cid) if cid is not None else {}
+    return struct.pack("<I", len(suites)) + b"".join(struct.pack("<I", k) + wstr(v) for k, v in sorted(suites.items()))
+
+
+def send_base_info(server, peer, cid, name, rid, kills=0, deaths=0, rank=0, nation=0, gm=False, team=NO_TEAM, flags=0):
     """GS_Character_Set_BaseInfo (19,30040) creates or updates a character (handler Game.dll 0x1035fab0):
     u32 char id | wstr name (character +8, shown on nameplates and in the kill feed) | u32 nation (+0x30) | u32 (+0x38)
     | u32 team id (+0x40, -1 = none) | u32 rank (+0x44, 0 = Recruit) | u8 GM (+0xb8) | u32 (+0xe8) | u32 (+0x108)
@@ -5376,9 +5431,12 @@ def send_base_info(server, peer, cid, name, rid, kills=0, deaths=0, rank=0, nati
     ask the gate for its short name (15,15023).
     The GM byte puts "[GM]" before the name and, for the player's own character, opens the client's / GM commands
     in the battle chat box (real client 2026-11-05: sending 0 here took away the GM byte CharacterOnline had set)."""
-    send_game_event(server, peer, 19, 30040, struct.pack("<I", cid) + wstr(name) + struct.pack("<IIiIB", nation, 0, team, rank, 1 if gm else 0)
-                    + struct.pack("<IIBBB", 0, 0, 0, 0, 1) + struct.pack("<III", kills, deaths, 0)
-                    + struct.pack("<I", rid))
+    send_game_event(server, peer, 19, 30040, base_info_body(cid, name, rid, kills, deaths, rank, nation, gm, team, flags))
+
+
+def base_info_body(cid, name, rid, kills=0, deaths=0, rank=0, nation=0, gm=False, team=NO_TEAM, flags=0):
+    return (struct.pack("<I", cid) + wstr(name) + struct.pack("<IIiIB", nation, 0, team, rank, 1 if gm else 0)
+            + struct.pack("<IIBBB", 0, flags, 0, 0, 1) + struct.pack("<III", kills, deaths, 0) + struct.pack("<I", rid))
 
 
 def record_stats(peer, **deltas):
@@ -5529,9 +5587,9 @@ def robot_parts(cid, rid, pos, base=None):
     slots = [(wid, base + 4, snapshots.weapon(robot_id=rid, pos=pos, char=cid, ammo=ammo, timing=timing))]
     slots += [(-1, 0, b"")] * (primary + secondary - 1)
     slots = slots[:primary + secondary]  # heavy armors have no slots (their weapons are part of the armor)
-    return [(body, base + 1, snapshots.robot_body(pos=pos, char=cid)),
-            (armor, base + 2, snapshots.robot_armor(pos=pos, char=cid)),
-            (core, base + 3, snapshots.robot_core(pos=pos, char=cid))] + slots
+    return [(body, base + 1, snapshots.robot_body(PART_STATS.get(body, snapshots.DEFAULT_BODY), pos=pos, char=cid)),
+            (armor, base + 2, snapshots.robot_armor(PART_STATS.get(armor, snapshots.DEFAULT_ARMOR), pos=pos, char=cid)),
+            (core, base + 3, snapshots.robot_core(PART_STATS.get(core, snapshots.DEFAULT_CORE), pos=pos, char=cid))] + slots
 
 
 def detachment_body(detachment, cid, name, pos):

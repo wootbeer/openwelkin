@@ -352,6 +352,20 @@ reply layout, and answer with real data.
     previous / next free seat whose RobotLimit fits, and RequestChangeSeat sends (9,40323) u32 vehicle | u32 seat
     index. SEAT_FLAG in the probe sets the bit to try it. If that works, the bit has to come with the character some
     other way (or 30040 with the presets sent again).
+- [ ] Real client 2026-12-04 (MW_TEST_VEHICLE=cavy), all three fixed:
+  - Ground: the mass was fine (150, controller gravity 150). The body snapshot sent zeros after SystemPart, so
+    MaxAngleClimb (RobotBody +0xd4 -> robot +0x324) was 0 and the slope limit cos 0 = 1: no ground counted as
+    floor. Body, armor and core snapshots now carry their own fields from the flyweight (snapshots.body_stats /
+    armor_stats / core_stats, loginserver PART_STATS). Robot +0x324 = 45, and the ground bit stayed on while walking.
+  - Cavy: the snapshot's power block (u32 | u32 | u8 | Mass, ImpluseForward, ImpluseBackward) was zeros, so the
+    push was 0 even with all four wheels touching. Now from the Vehicle flyweight (VEHICLE_POWER, wheeled and
+    tracked only). G got in, W drove it about 40 units in 3 s.
+  - Seat keys: with bit 0x200 set, F3 / F2 sent (9,40323) and the server moved the driver to seat 1 and back.
+    30040 overwrites the whole character info of an existing character (Game.dll 0x1035fd8c), presets
+    included, and the client asks for the presets (14,14004) only after CharacterOnline. A pushed 14004 on the game
+    connection reaches no observer, and the gate connection does not take catalog 19. So the server sends the
+    player's own 30040 with the bit when they first board a vehicle with more than one seat; the Robot Roof presets
+    are then empty until the next login. Left: a way to keep the presets, the hover and aircraft snapshot tails.
 - [x] Request read in game 2026-11-03: u8 period (1 Total, 2 Monthly, 3 Weekly, 4 Daily) | u32 first row | u32 rows
       (20); Shooting (15100) has one more u8 in front. My place: u32 character id | u8 period. The u32 after the camp
       byte is a team id: anything but 0 makes the client ask UpdateTeamInfo (15,15023) once per row, so 0 is sent

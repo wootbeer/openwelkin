@@ -952,6 +952,16 @@ ok &= check("vehicles: too far away to get in", v["seats"] == [None, None] and n
 board(A, vid + 1)
 ok &= check("vehicles: getting in, told to everyone", v["seats"] == [pa, None] and pa.vehicle == (vid, 0)
             and struct.pack("<III", pa.player_rid, vid, 0) in got(B, 50320))
+
+
+def seat_bits(addr, cid, name):
+    """The +0x108 field of each base info (19,30040) for cid sent to addr."""
+    at = 4 + len(ls.wstr(name)) + 17 + 4
+    return [struct.unpack_from("<I", b, at)[0] for b in got(addr, 30040) if struct.unpack_from("<I", b)[0] == cid]
+
+
+ok &= check("vehicles: getting into a two-seat vehicle gives your own character the seat-key bit",
+            seat_bits(A, a_cid, pa.name) == [ls.CHAR_SEAT_KEYS] and pa.seat_keys)
 pb.pos = v["pos"]
 board(B, 0)
 ok &= check("vehicles: a taken seat stays taken (a seat by number)", v["seats"] == [pa, None])
@@ -971,7 +981,9 @@ pb.protected_until = 0.0
 ls.hit_player(server, mv, pb, ls.PLAYER_HP, "test")
 ok &= check("vehicles: a player who dies gets out", v["seats"] == [None, None] and pb.vehicle is None)
 step(ls.RESPAWN_DELAY + 1)
+sent.clear()
 board(A, vid + 1)
+ok &= check("vehicles: the seat-key bit is sent once a battle", pa.vehicle == (vid, 0) and seat_bits(A, a_cid, pa.name) == [])
 server.close(server.peers[A], "test over")
 step()
 ok &= check("vehicles: a player who leaves gets out", v["seats"] == [None, None])
