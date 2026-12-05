@@ -4343,6 +4343,9 @@ class Match:
         if now >= self.next_ai and not self.over:
             self.next_ai = now + AI_TICK
             ai_step(self, now)
+        if self.vehicles and now >= getattr(self, "next_park", 0.0):
+            self.next_park = now + PARK_EVERY
+            hold_parked(self)
         tick_no = self.tick_no
         for v in self.peers:
             moves = v.moves
@@ -4870,7 +4873,7 @@ VEHICLE_FAR = 100_000.0  # no coordinate of a vehicle is past this
 
 def vehicle_move(server, peer, typ, body):
     """Pass a driver's move or heartbeat on to the others. Only from the player in the vehicle's driver seat (seat
-    0), whole, with finite numbers in reason; a 40350 also sets where the server has the vehicle (and its driver)."""
+    0), whole, with finite numbers in reason; each also sets where the server has the vehicle (and its riders)."""
     event, size, reliable, first, kind = VEHICLE_MOVES[typ]
     if len(body) < 4 + size:
         return
@@ -4889,13 +4892,33 @@ def vehicle_move(server, peer, typ, body):
         if m.now - getattr(peer, "vehicle_move_at", -VEHICLE_MOVE_GAP) < VEHICLE_MOVE_GAP:
             return
         peer.vehicle_move_at = m.now
-        if kind:  # a move starts with the position: the vehicle and everyone in it are there
+        # a move starts with the position; the heartbeat has a 3 x 3 rotation, then the position (hold_parked keeps
+        # both for when the driver gets out). The vehicle and everyone in it are there.
+        if kind:
             v["pos"] = floats[:3]
-            for rider in v["seats"]:
-                if rider is not None:
-                    rider.pos = v["pos"]
-                    placed(rider)
+        else:
+            v["rot"], v["pos"] = floats[:9], floats[9:12]
+        for rider in v["seats"]:
+            if rider is not None:
+                rider.pos = v["pos"]
+                placed(rider)
         m.broadcast(19, event, payload, reliable=reliable, skip=peer)
+
+
+PARK_EVERY = 2.0  # seconds between the corrections that hold parked vehicles still
+UPRIGHT = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+
+
+def hold_parked(m):
+    """Every client simulates the vehicles nobody drives on its own: a parked hover vehicle drifted about 0.13 units a
+    second (real client 2026-12-05) and an aircraft fell through the ground. So each one with no driver gets
+    CtlEsabHeartMove (19,50363, handler Game.dll 0x10285b20), the driver's heartbeat: u32 vehicle | 3 x 3 rotation
+    (NxMat33) | position (SetCorrectPos / SetCorrectRotation) | 4 x vec3 set on its physics actor (vtable +0xe4,
+    +0xe0, +0x104, +0x100: velocities and momenta), all 0. Where the last driver left it, else where it was put."""
+    for v in m.vehicles.values():
+        if v["seats"][0] is None:
+            m.broadcast(19, 50363, struct.pack("<I9f3f12f", v["id"], *v.get("rot", UPRIGHT), *v["pos"], *(0.0,) * 12),
+                        reliable=False)
 
 
 def stations_for(peer):

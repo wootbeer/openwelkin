@@ -370,6 +370,11 @@ reply layout, and answer with real data.
     copy 30040 makes (Game.dll 0x10383d00) ends with the presets list; +0x108 lies past it and only 30040 writes it.
     So the seat keys stay off and the presets are kept: changing seats is getting out and in again (a second player
     still gets the gunner seat). Left: another way to the bit, the hover and aircraft snapshot tails.
+  - Parked vehicles, real client 2026-12-05: the Lancer still drifted (about 0.13 units a second). Now every 2 s
+    each vehicle with no driver gets CtlEsabHeartMove (19,50363): u32 vehicle | 3 x 3 rotation | position | 4 x vec3
+    (velocities and momenta of its physics actor, sent as 0), where the last driver's heartbeat left it, else where
+    it was put (loginserver.hold_parked). The Lancer then stayed within 0.1 of its place (it bobs 0.3 up and down)
+    and the Falcon stood still instead of falling through the ground.
 - [x] Request read in game 2026-11-03: u8 period (1 Total, 2 Monthly, 3 Weekly, 4 Daily) | u32 first row | u32 rows
       (20); Shooting (15100) has one more u8 in front. My place: u32 character id | u8 period. The u32 after the camp
       byte is a team id: anything but 0 makes the client ask UpdateTeamInfo (15,15023) once per row, so 0 is sent
