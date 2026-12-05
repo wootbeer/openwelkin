@@ -363,9 +363,13 @@ reply layout, and answer with real data.
   - Seat keys: with bit 0x200 set, F3 / F2 sent (9,40323) and the server moved the driver to seat 1 and back.
     30040 overwrites the whole character info of an existing character (Game.dll 0x1035fd8c), presets
     included, and the client asks for the presets (14,14004) only after CharacterOnline. A pushed 14004 on the game
-    connection reaches no observer, and the gate connection does not take catalog 19. So the server sends the
-    player's own 30040 with the bit when they first board a vehicle with more than one seat; the Robot Roof presets
-    are then empty until the next login. Left: a way to keep the presets, the hover and aircraft snapshot tails.
+    connection reaches no observer, and the gate connection does not take catalog 19.
+  - Real client 2026-12-05: sending that 30040 on boarding emptied the presets for the rest of the session (back in
+    the hall too: the client does not send CharacterOnline again). Answering the hall's 14004 again, unasked, with
+    its token, reached nothing either (the client takes an answer only for a request it is waiting on). The info
+    copy 30040 makes (Game.dll 0x10383d00) ends with the presets list; +0x108 lies past it and only 30040 writes it.
+    So the seat keys stay off and the presets are kept: changing seats is getting out and in again (a second player
+    still gets the gunner seat). Left: another way to the bit, the hover and aircraft snapshot tails.
 - [x] Request read in game 2026-11-03: u8 period (1 Total, 2 Monthly, 3 Weekly, 4 Daily) | u32 first row | u32 rows
       (20); Shooting (15100) has one more u8 in front. My place: u32 character id | u8 period. The u32 after the camp
       byte is a team id: anything but 0 makes the client ask UpdateTeamInfo (15,15023) once per row, so 0 is sent

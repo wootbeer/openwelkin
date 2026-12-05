@@ -4632,7 +4632,6 @@ def join_match(server, peer):
     peer.player_hp, peer.player_dead = float(PLAYER_HP), False
     peer.sent_vel = peer.want_vel = None  # relive_on sends everyone 0
     peer.trigger, peer.kills, peer.deaths, peer.fire, peer.steer = 0, 0, 0, None, 0
-    peer.seat_keys = False  # set once base info has given the seat-key bit (board_vehicle)
     peer.equip_slot = 1  # the weapon slot in hand (0 = put away)
     peer.player_kills = 0  # target robots do not count towards a round
     peer.aim_shots, peer.aim_hits, peer.aim_warned = 0, 0, False
@@ -4649,8 +4648,8 @@ def join_match(server, peer):
     # No GS_Character_Set_BaseInfo (19,30040) for the player's own character: it already exists from the hall, and
     # the observer (0x1035fab0) copies a fresh character over an existing one, which empties the loadout presets
     # (+0xd8, filled only by the hall's 14004) and the GM byte. Real client 2026-11-06: without it the battle Robot
-    # Roof lists the presets. Other players' characters are new on each client, so they still get it. The seat keys
-    # need a bit only 30040 carries, so it is sent on boarding a vehicle with more than one seat (board_vehicle).
+    # Roof lists the presets. Other players' characters are new on each client, so they still get it. So the seat
+    # keys (F1-F3, they need bit 0x200 of +0x108, which only 30040 writes) stay off: see docs/TODO.md, Vehicles.
     # take up the weapon (the client ignores the hotkeys for the first seconds after spawning), then Revived:
     # first-person view (robot +0x308), the only view the weapons fire in
     send_game_event(server, peer, 19, 50105, struct.pack("<Iii", rid, 1, -1))
@@ -4805,15 +4804,6 @@ def board_vehicle(server, peer, body):
             return log(f"[game] {peer.name} could not board: {body[4:12].hex()}")
         v["seats"][i], peer.vehicle = peer, (v["id"], i)
         m.broadcast(19, 50320, struct.pack("<III", peer.player_rid, v["id"], i))
-        if len(v["seats"]) > 1 and not getattr(peer, "seat_keys", False):
-            # The seat keys (F1-F3) work only with CHAR_SEAT_KEYS in the character's +0x108, which only base info
-            # (19,30040) writes. It also empties the Robot Roof presets for the rest of the battle: the client asks
-            # for them only in the hall, and 30040 overwrites the whole character info, presets included (Game.dll
-            # 0x1035fd8c; the gate connection does not take catalog 19, real client 2026-12-04). So only when needed.
-            peer.seat_keys = True
-            send_base_info(server, peer, peer.cid, peer.name, peer.player_rid, peer.kills, peer.deaths,
-                           rank_for(STORE.stats(peer.cid).get("honor", 0)), nation_of(peer.cid),
-                           getattr(peer, "gm_level", 0) > 0, division_of(peer.cid) or NO_TEAM, flags=CHAR_SEAT_KEYS)
     log(f"[game] {peer.name} boarded vehicle {v['id']} seat {i}")
 
 
@@ -5407,9 +5397,6 @@ def nation_of(cid):
     """A character's nation: FEDERAL or ALLIANCE, chosen in the client's Choose Nation screen before creating it."""
     nation = (STORE.by_id(cid) or {}).get("model")
     return nation if nation in NATIONS else 0
-
-
-CHAR_SEAT_KEYS = 0x200  # character +0x108: IEstabController::UpdateInput answers F1-F3 only with this bit
 
 
 def quick_suites_body(cid):
