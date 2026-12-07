@@ -375,6 +375,19 @@ reply layout, and answer with real data.
     (velocities and momenta of its physics actor, sent as 0), where the last driver's heartbeat left it, else where
     it was put (loginserver.hold_parked). The Lancer then stayed within 0.1 of its place (it bobs 0.3 up and down)
     and the Falcon stood still instead of falling through the ground.
+- [ ] Driving each kind, real client 2026-12-07 (MW_TEST_VEHICLE=wolf / lancer / falcon, one at a time):
+  - Each seat has a door: the client lets G board only a free seat whose boarding point (the vehicle flyweight's
+    list at FVehicle +0x234, turned with the vehicle) is within 1.5 across and 5 up of the robot, after a 5-unit
+    ray from the eyes hits the vehicle and its speed is under the flyweight's +0x244 (Wolf 5) (Game.dll 0x1028f8f0).
+    Doors: Cavy driver at its left side; Wolf driver (0, 1.5, -5.8) behind, gunner (4.5, 1.5, 0) right; Lancer
+    (-2, 2, -6.5) and (2, 2, -6.5) behind; Falcon (4.5, 0, 3.8). Standing elsewhere G does nothing.
+  - Wolf (tracked) and Lancer (hover) drive: about 32 and 53 units in 3 s of W.
+  - Falcon (aircraft): boards, shows the flight HUD, W / E reach AircraftVehicle (+0x2a8 forward, +0x2b0 up) and
+    LocalMove runs, but it does not move. Its physics (estab +0x2a0, vtable 0x107dfcd8, step 0x1014fa20 = slot 6)
+    zeroes the input unless byte +0xa8 is set, and AircraftVehicle::Update clears that byte every frame while its
+    model (AdapterActor estab +0x14c, Prefab at +0x464) has byte +0x134 set, which it had. Clearing both by hand
+    still gave no motion, so something else holds it too. The 5 engine floats (+0x2b4: 7, 20, 5, 10, 10) are the
+    flyweight's. Not known yet: what Prefab +0x134 is, and what else the aircraft step waits for.
 - [x] Request read in game 2026-11-03: u8 period (1 Total, 2 Monthly, 3 Weekly, 4 Daily) | u32 first row | u32 rows
       (20); Shooting (15100) has one more u8 in front. My place: u32 character id | u8 period. The u32 after the camp
       byte is a team id: anything but 0 makes the client ask UpdateTeamInfo (15,15023) once per row, so 0 is sent
