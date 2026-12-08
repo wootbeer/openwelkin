@@ -403,7 +403,10 @@ reply layout, and answer with real data.
     falling is free; MW_MOVE_CHECK=0 turns it off with the robots' check. A move past that is not passed on and
     does not move the riders; the driver gets CtlEsabHeartMove with where the server has the vehicle (at most
     every 0.5 s). Before, a driver's client could put the vehicle, and everyone in it, anywhere on the map
-    (tools/test_match.py). Not seen in game: whether the driving client takes that correction.
+    (tools/test_match.py). Real client 2026-12-08 (wolf, lancer, falcon in one match, MW_PASSIVE_DUMMIES=1):
+    driving each, nothing was dropped. With the Falcon's top speed set to 1 by a test wrapper (2 a second, 4
+    banked), flying was dropped ("drove ... 4.1 / 6.9 / 10.1 with 4.0 allowed") and a few seconds later the
+    plane was back where the server had it, so the driving client does take CtlEsabHeartMove.
 - [x] Request read in game 2026-11-03: u8 period (1 Total, 2 Monthly, 3 Weekly, 4 Daily) | u32 first row | u32 rows
       (20); Shooting (15100) has one more u8 in front. My place: u32 character id | u8 period. The u32 after the camp
       byte is a team id: anything but 0 makes the client ask UpdateTeamInfo (15,15023) once per row, so 0 is sent
