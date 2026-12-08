@@ -398,6 +398,12 @@ reply layout, and answer with real data.
     states at estab +0x2d0 / +0x344 only switch the landing-gear animation.
   - Open: getting out in the air leaves the empty plane hanging there (held by hold_parked at the last driver's
     spot) while the pilot drops to the ground. The server does not know the ground height under it.
+  - Speed check for drivers, 2026-12-08 offline: a driver's moves and heartbeats may take the vehicle twice its
+    flyweight's MaxVelocity a second (Cavy 22, Wolf 10, Lancer 20, Falcon 61; 100 if none), with 2 s of it banked;
+    falling is free; MW_MOVE_CHECK=0 turns it off with the robots' check. A move past that is not passed on and
+    does not move the riders; the driver gets CtlEsabHeartMove with where the server has the vehicle (at most
+    every 0.5 s). Before, a driver's client could put the vehicle, and everyone in it, anywhere on the map
+    (tools/test_match.py). Not seen in game: whether the driving client takes that correction.
 - [x] Request read in game 2026-11-03: u8 period (1 Total, 2 Monthly, 3 Weekly, 4 Daily) | u32 first row | u32 rows
       (20); Shooting (15100) has one more u8 in front. My place: u32 character id | u8 period. The u32 after the camp
       byte is a team id: anything but 0 makes the client ask UpdateTeamInfo (15,15023) once per row, so 0 is sent

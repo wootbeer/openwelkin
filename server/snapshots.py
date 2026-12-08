@@ -169,10 +169,10 @@ def vehicle(kind, seats, pos=(0.0, 0.0, 0.0), rot=IDENTITY, nation=NO_NATION, hp
     """A vehicle of a kind in VEHICLE_TAILS: ControlledEstab with its seats, then the kind's own fields.
     nation (+0x6c): Establishment::RequestBoard (0x1028f8f0) lets a character in only when it equals the
     character's nation (+0x30) or is -1 (real client 2026-11-20: 0 refused everyone).
-    power: (mass, most push forward, most push backward) for a wheel or tracked vehicle; None leaves it out."""
+    power: (mass, most push forward, most push backward, ...) for a wheel or tracked vehicle; None leaves it out."""
     tail = VEHICLE_TAILS[kind]
     if power is not None and kind in POWER_KINDS:
-        tail += struct.pack("<3f", *power)
+        tail += struct.pack("<3f", *power[:3])
     return controlled_establishment([], seats, pos=pos, rot=rot, nation=nation, hp=hp) + tail
 
 

@@ -4737,8 +4737,9 @@ UNBOARD_OFFSET = (-4.0, 1.0, 0.0)  # where a player is put on getting out, from 
 
 
 def load_vehicle_power():
-    """Vehicle flyweight id -> (Mass, ImpluseForward, ImpluseBackward) from data/flyweights/Vehicle: the power block a
-    wheel or tracked vehicle's snapshot carries (snapshots.VEHICLE_TAILS)."""
+    """Vehicle flyweight id -> (Mass, ImpluseForward, ImpluseBackward, MaxVelocity) from data/flyweights/Vehicle: the
+    power block a wheel or tracked vehicle's snapshot carries (snapshots.VEHICLE_TAILS), and its top speed in units a
+    second (real client 2026-12-07/08: Wolf 10 went about 10.7 a second, Lancer 20 about 17.7)."""
     import xml.etree.ElementTree as ET
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "flyweights", "Vehicle")
     out = {}
@@ -4751,7 +4752,7 @@ def load_vehicle_power():
                     key = el.get("DataName")
                 elif key and key not in v:
                     v[key] = el.get("data") or ""
-            power = tuple(float(v[k]) for k in ("Mass", "ImpluseForward", "ImpluseBackward"))
+            power = tuple(float(v[k]) for k in ("Mass", "ImpluseForward", "ImpluseBackward", "MaxVelocity"))
             if all(map(math.isfinite, power)):
                 out[int(d.find("FileInfo/Info").get("ObjectID"))] = power
         except (ET.ParseError, ValueError, KeyError, AttributeError, TypeError, IsADirectoryError, PermissionError):
@@ -4869,6 +4870,34 @@ VEHICLE_MOVES = {40350: (50350, 77, True, 13, "wheel"), 40351: (50351, 77, True,
                  40357: (50363, 100, False, 4, None)}
 VEHICLE_MOVE_GAP = 1.0 / 30  # seconds between two of a driver's messages that are passed on
 VEHICLE_FAR = 100_000.0  # no coordinate of a vehicle is past this
+# Speed check for vehicles, like the robots' (MOVE_CHECK): a driver's reports may cover twice the vehicle's top speed
+# (MaxVelocity) a second, with up to VEHICLE_BURST seconds of it banked; falling is free. Without it a driver's client
+# could put the vehicle, and everyone riding in it, anywhere on the map.
+VEHICLE_BURST = 2.0
+VEHICLE_TOP_SPEED = 100.0  # for a vehicle whose flyweight gives none
+
+
+def vehicle_move_allowed(server, peer, v, m, pos):
+    """True if a driver's report may move the vehicle to pos. If not, the driver is told where the server has it
+    (CtlEsabHeartMove, at most every SNAP_EVERY seconds; not yet seen in game whether a driving client takes it)."""
+    if not MOVE_CHECK:
+        return True
+    limit = 2 * VEHICLE_POWER.get(v["fw"], (0, 0, 0, VEHICLE_TOP_SPEED))[3]
+    last = v.get("move_at")
+    budget = limit * VEHICLE_BURST if last is None else min(limit * VEHICLE_BURST, v["budget"] + limit * (m.now - last))
+    v["move_at"] = m.now
+    dx, dy, dz = (a - b for a, b in zip(pos, v["pos"]))
+    dist = math.sqrt(dx * dx + max(dy, 0.0) ** 2 + dz * dz)  # y is up; falling is free
+    if dist <= budget:
+        v["budget"] = budget - dist
+        return True
+    v["budget"] = budget
+    if m.now - v.get("snapped_at", -SNAP_EVERY) >= SNAP_EVERY:
+        v["snapped_at"] = m.now
+        send_game_event(server, peer, 19, 50363, struct.pack("<I9f3f12f", v["id"], *v.get("rot", UPRIGHT), *v["pos"],
+                                                             *(0.0,) * 12))
+        log(f"[game] {peer.name} drove vehicle {v['id']} {dist:.1f} with {budget:.1f} allowed: dropped")
+    return False
 
 
 def vehicle_move(server, peer, typ, body):
@@ -4894,10 +4923,12 @@ def vehicle_move(server, peer, typ, body):
         peer.vehicle_move_at = m.now
         # a move starts with the position; the heartbeat has a 3 x 3 rotation, then the position (hold_parked keeps
         # both for when the driver gets out). The vehicle and everyone in it are there.
-        if kind:
-            v["pos"] = floats[:3]
-        else:
-            v["rot"], v["pos"] = floats[:9], floats[9:12]
+        pos = floats[:3] if kind else floats[9:12]
+        if not vehicle_move_allowed(server, peer, v, m, pos):
+            return
+        v["pos"] = pos
+        if not kind:
+            v["rot"] = floats[:9]
         for rider in v["seats"]:
             if rider is not None:
                 rider.pos = v["pos"]
