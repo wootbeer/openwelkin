@@ -388,6 +388,16 @@ reply layout, and answer with real data.
     model (AdapterActor estab +0x14c, Prefab at +0x464) has byte +0x134 set, which it had. Clearing both by hand
     still gave no motion, so something else holds it too. The 5 engine floats (+0x2b4: 7, 20, 5, 10, 10) are the
     flyweight's. Not known yet: what Prefab +0x134 is, and what else the aircraft step waits for.
+  - Falcon again, real client 2026-12-08 (fresh client, new match): it flies. Prefab +0x134 was 0, so +0xa8 stayed
+    on. W: about 65 units forward in 3 s; E + W climbs (82 -> 117), C comes down and lands (physics +0xb8 on), and
+    E + W takes off again. So the earlier run's Prefab +0x134 came from that client's state (cause not known; that
+    client had run a long time). How it works: AircraftVehicle::LocalMove (0x102b27f0) calls the physics step
+    (slot 6, 0x1014fa20) with estab +0x2ac, +0x2a8 (keys: 1 forward, 2 back), +0x2b0 (1 up, 2 down) and "local
+    driver"; on the ground (+0xb8, set from the wheels' contacts) the step zeroes throttle and speed. The 3 u32 at
+    the start of the aircraft snapshot are those same three inputs (0x102b2f10), so zeros are right. The two
+    states at estab +0x2d0 / +0x344 only switch the landing-gear animation.
+  - Open: getting out in the air leaves the empty plane hanging there (held by hold_parked at the last driver's
+    spot) while the pilot drops to the ground. The server does not know the ground height under it.
 - [x] Request read in game 2026-11-03: u8 period (1 Total, 2 Monthly, 3 Weekly, 4 Daily) | u32 first row | u32 rows
       (20); Shooting (15100) has one more u8 in front. My place: u32 character id | u8 period. The u32 after the camp
       byte is a team id: anything but 0 makes the client ask UpdateTeamInfo (15,15023) once per row, so 0 is sent
