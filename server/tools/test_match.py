@@ -1099,6 +1099,48 @@ step(0.1)
 msg(A, 40350, struct.pack("<f", 0.0) + struct.pack("<IIIB", falcon["id"], 0, 0, 0) + struct.pack("<16f", *([0.0] * 16)))
 step()
 ok &= check("test vehicles: a wheeled move for an aircraft is dropped", not got(B, 50350))
+# the seats' guns: in the seat snapshots, and only those fire from a vehicle, each at its own rate
+fid = falcon["id"]
+ok &= check("vehicle guns: the Falcon pilot's gun and rockets get ids after the seat",
+            falcon["guns"] == [{fid + 2: 400832, fid + 3: 400831}]
+            and kinds[4001]["guns"] == [{}, {kinds[4001]["id"] + 3: 400131}])
+ls.show_vehicle(server, pa, falcon)
+step()
+falcon_shown = next(b for b in got(A, 50001) if struct.unpack_from("<I", b, 8)[0] == fid)
+ok &= check("vehicle guns: sent in the seat's snapshot", struct.pack("<II", 400832, fid + 2) in falcon_shown
+            and struct.pack("<II", 400831, fid + 3) in falcon_shown)
+step(1.0)
+sent.clear()
+robot_gun = ls.part_base(pa, pa.player_rid) + 4
+muzzle, target = (up[0], up[1] + 1.0, up[2]), (up[0], up[1], up[2] + 50.0)
+msg(A, 40122, struct.pack("<III3f3fII", 0, robot_gun, 0, *muzzle, *target, 0, 0))
+step(0.5)
+ok &= check("vehicle guns: the robot's own gun does not fire from a seat", not got(B, 50122))
+msg(A, 40125, b"")
+msg(A, 40122, struct.pack("<III3f3fII", 0, fid + 3, 0, *muzzle, *target, 0, 0))
+step()
+shots = got(B, 50122)
+ok &= check("vehicle guns: the rockets fire, shown with their own id",
+            shots and struct.unpack_from("<II", shots[0]) == (pa.player_rid, fid + 3) and pa.fire_interval == 0.25)
+step(0.26)
+ok &= check("vehicle guns: at the rockets' rate", len(got(B, 50122)) == 2)
+msg(A, 40125, b"")
+sent.clear()
+step(ls.SWITCH_GAP)
+msg(A, 40325, struct.pack("<fIII", 0.0, fid, 0, 5))
+msg(A, 40325, struct.pack("<fIII", 0.0, fid, 1, 1))
+ok &= check("vehicle guns: no such gun or not your seat", not got(A, 50325))
+msg(A, 40325, struct.pack("<fIII", 0.0, fid, 0, 1))
+msg(A, 40325, struct.pack("<fIII", 0.0, fid, 0, 0))
+ok &= check("vehicle guns: Q takes the rockets, told to everyone; again at once is ignored",
+            got(A, 50325) == got(B, 50325) == [struct.pack("<III", fid, 0, 1)] and falcon["gun_in_hand"] == [1])
+ls.show_vehicle(server, pb, falcon)
+step()
+ok &= check("vehicle guns: the seat snapshot says which gun is in use",
+            any(struct.pack("<IiiI", 1, -1, -1, 0) in b for b in got(B, 50001)))
+board(A, fid + 1, typ=40321, who=fid)
+ok &= check("vehicle guns: getting out gives back the robot's gun", pa.fire_interval == ls.weapon_stats(
+    ls.loadout_weapon(a_cid))[1][0] and pa.fire_gun is None)
 ls.VEHICLE_TEST, ls.TEST_VEHICLE_NAMES = False, []
 for addr in list(server.peers):
     server.close(server.peers[addr], "test over")

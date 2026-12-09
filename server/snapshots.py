@@ -121,13 +121,18 @@ def establishment(functions, pos=(0.0, 0.0, 0.0), rot=IDENTITY, nation=0, hp=250
     return out + b"\x00\x00"
 
 
-def seat(index, occupant=-1):
+def seat(index, occupant=-1, weapons=(), in_hand=0):
     """Seat::WriteSnapshot (0x102ac970), one seat of a vehicle (flyweight class FSeat, e.g. C_Logic_Cavy_DriverSeat
     4001101): i32 robot in it (+0x4c, -1 = empty: Seat::RequestBoard only asks for an empty seat) | 3 x f32 (+0x150)
-    | u32 n weapons, n x (u32 fw | u32 id | weapon snapshot) | u32 (+0x14) | i32 skill fw (-1 = none)
+    | u32 n weapons, n x (u32 fw | u32 id | weapon snapshot) | u32 gun in use (+0x14) | i32 skill fw (-1 = none)
     [u32 id | skill snapshot] | i32 linked establishment (+0x184, -1 = none) | u32 its seat (+0x188).
-    index: the seat's place in the vehicle's list (the vehicle's SeatPoint order: driver first)."""
-    return struct.pack("<i3fIIiiI", occupant, 0.0, 0.0, 0.0, 0, 0, -1, -1, index)
+    index: the seat's place in the vehicle's list (the vehicle's SeatPoint order: driver first).
+    weapons: the seat's guns, (flyweight id, object id, weapon snapshot) each.
+    in_hand: which of them is in use (+0x14; Seat::SetRobotController shows that one's HUD)."""
+    out = struct.pack("<i3fI", occupant, 0.0, 0.0, 0.0, len(weapons))
+    for fw, oid, snap in weapons:
+        out += struct.pack("<II", fw, oid) + snap
+    return out + struct.pack("<IiiI", in_hand, -1, -1, index)
 
 
 def controlled_establishment(functions, seats, pos=(0.0, 0.0, 0.0), rot=IDENTITY, nation=0, hp=2500, state=1):
@@ -230,7 +235,7 @@ def equip(robot_id=-1, estab_id=-1, ammo=0.0, max_ammo=None, **kw):
     ammo: rounds/energy left. Weapon::CanBeUsed needs it >= the fire mode's cost (flyweight mode +0x9d8) when the
     flyweight has a magazine (+0x160); with 0 the weapon starts reloading instead of firing.
     max_ammo: Weapon::updateTimeCount clamps ammo to it and a reload (FastRecruit, key R) refills to it."""
-    return system_part(**kw) + struct.pack("<iiIiIfff", robot_id, estab_id, 0, -1, 0, ammo, ammo if max_ammo is None else max_ammo, 0.0)
+    return system_part(**kw) + struct.pack("<IIIiIfff", robot_id & 0xFFFFFFFF, estab_id & 0xFFFFFFFF, 0, -1, 0, ammo, ammo if max_ammo is None else max_ammo, 0.0)
 
 
 def weapon(robot_id=-1, mode=0, state=0, ammo=120.0, timing=(0.0,) * 6, **kw):

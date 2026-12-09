@@ -407,6 +407,23 @@ reply layout, and answer with real data.
     driving each, nothing was dropped. With the Falcon's top speed set to 1 by a test wrapper (2 a second, 4
     banked), flying was dropped ("drove ... 4.1 / 6.9 / 10.1 with 4.0 allowed") and a few seconds later the
     plane was back where the server had it, so the driving client does take CtlEsabHeartMove.
+  - Seat guns, 2026-12-08: the seat flyweights name only gun points, so the guns are paired by hand
+    (loginserver.SEAT_WEAPONS, from data/flyweights/Vehicle/VehicleWeapon by the vehicle's id: Cavy and Wolf gunner,
+    Lancer driver (Lancer_Gun) and gunner (MachineGun), Falcon pilot (gun and rockets)) and sent in the seat
+    snapshot with ids after the seats'. A seat gun fires with the robots' (9,40122) / (9,40125), naming the gun's
+    id; the server takes it only from that seat's player, with the gun's own fire rate and range (the robot's gun
+    does not fire from a seat), and shows it to the others with (19,50122) and the gun's id (the client finds the
+    gun by its id alone, EquipManager::GetSystemPart). Q in a seat with two guns sends (9,40325) u32 vehicle | u32
+    seat | u32 gun index; the client keeps the old gun until ConfirmChangeEquip (19,50325) u32 vehicle | u32 seat
+    | u32 gun index (handler 0x1028e890), sent to everyone; the seat snapshot's u32 +0x14 is the gun in use.
+    Projectile guns also send (9,40149) from DamageManager (what the bullet hit, e.g. a parked vehicle, with the
+    gun's flyweight and the shooter's vehicle); ignored, hits stay the server's.
+    Real client 2026-12-08 (tester and Bravo, Training Ground 1): Lancer driver fires (range 375 = gun 300 x 1.25);
+    Bravo saw the shots fly from the Lancer and burst where they landed, and nothing when it did not fire. Lancer
+    and Wolf gunner seats (PassengerController, seat type 6): the turret turns and fires, the Wolf gun 4 shots of
+    250 out of 1000. Falcon (Mars Front): Q switched from the gun to the rockets (HUD 14 of 16 after two). Once,
+    Bravo in the Wolf gunner seat could neither turn nor fire (no 40122 sent), while the tester in the same seat
+    could; not known why (that client's input?). Not done: damage to and from vehicles, ammo kept by the server.
 - [x] Request read in game 2026-11-03: u8 period (1 Total, 2 Monthly, 3 Weekly, 4 Daily) | u32 first row | u32 rows
       (20); Shooting (15100) has one more u8 in front. My place: u32 character id | u8 period. The u32 after the camp
       byte is a team id: anything but 0 makes the client ask UpdateTeamInfo (15,15023) once per row, so 0 is sent

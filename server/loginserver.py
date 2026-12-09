@@ -208,25 +208,28 @@ def load_products():
 PRODUCTS = load_products()
 
 
-def load_weapons():
-    """Weapon flyweight id (= product id) -> (magazine, fire interval, range) from data/flyweights/Weapon."""
+def load_weapons(folder=("Weapon",), by="ProductID"):
+    """Weapon flyweight id (= product id) -> (magazine, fire interval, range) from data/flyweights/Weapon.
+    Vehicle guns (folder Vehicle/VehicleWeapon) are keyed by their ObjectID: their product id is the vehicle's."""
     import xml.etree.ElementTree as ET
     out = {}
-    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "flyweights", "Weapon")
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "flyweights", *folder)
     for f in os.listdir(root) if os.path.isdir(root) else []:
         try:
-            data = ET.parse(os.path.join(root, f)).getroot().find("FileData")
+            tree = ET.parse(os.path.join(root, f)).getroot()
+            data = tree.find("FileData")
             vals, key = {}, None
             for el in data:
                 if el.tag == "DataInfo":
                     key = el.get("DataName")
                 elif key and key not in vals:
                     vals[key] = el.get("data", "")
-            pid = int(vals["ProductID"])
-            out[pid] = (float(vals.get("MaxCapacitance") or 120),
+            pid = int(tree.find("FileInfo/Info").get("ObjectID") if by == "ObjectID" else vals["ProductID"])
+            out[pid] = (float(vals.get("MaxCapacitance") or (120 if by == "ProductID" else 0)),
                         float(vals.get("WP1DaltaShootTime") or 0.142) or 0.142,
                         float(vals.get("WP1Range") or 0) or DEFAULT_RANGE)
-            WEAPON_FIT[pid] = (int(vals.get("RobotTypeCanUse") or 1), vals.get("MatchBodyName") or "")
+            if by == "ProductID":
+                WEAPON_FIT[pid] = (int(vals.get("RobotTypeCanUse") or 1), vals.get("MatchBodyName") or "")
         except (ET.ParseError, ValueError, KeyError, AttributeError):
             continue
     return out
@@ -234,6 +237,7 @@ def load_weapons():
 
 WEAPON_FIT = {}  # weapon -> (RobotTypeCanUse, MatchBodyName): 1 = walkers, 2 = heavies; a heavy weapon names its body
 WEAPONS = load_weapons()
+VEHICLE_WEAPONS = load_weapons(("Vehicle", "VehicleWeapon"), by="ObjectID")  # vehicle gun flyweight -> as WEAPONS
 
 
 TERRAINS = {}          # (map folder, kind) -> mapdata.Terrain / mapdata.Walls, or None
@@ -4720,6 +4724,15 @@ TEST_VEHICLES = {
     "lancer": ("hover", 4012, (4012101, 4012102)),   # C_Logic_Lancer_DriverSeat, _GunnerSeat
     "falcon": ("air", 4008, (4008101,)),             # C_Logic_Falcon_DriverSeat
 }
+# Each seat's guns (data/flyweights/Vehicle/VehicleWeapon, by the vehicle's id: 4011 -> Logic_Wolf_Gun 401131). The
+# seat flyweights name only the gun points (WeaponControlPoint), not the guns; a seat with no points has none.
+SEAT_WEAPONS = {
+    4001102: (400131,),          # Cavy gunner: Logic_Cavy_Gun
+    4011102: (401131,),          # Wolf gunner: Logic_Wolf_Gun
+    4012101: (401231,),          # Lancer driver: Logic_Lancer_Gun
+    4012102: (401232,),          # Lancer gunner: Logic_Lancer_MachineGun
+    4008101: (400832, 400831),   # Falcon pilot: Logic_Falcon_Gun, Logic_Falcon_Rocket
+}
 
 
 def test_vehicle_names(raw):
@@ -4769,15 +4782,37 @@ def add_test_vehicle(m):
     for k, name in enumerate(TEST_VEHICLE_NAMES or ["cavy"]):
         kind, fw, seat_fws = TEST_VEHICLES[name]
         vid = VEHICLE_ID + 100 * (m.id % 400_000) + 10 * k  # stays under 2**32; 9 seats at most
+        gun_ids = iter(range(vid + 1 + len(seat_fws), vid + 10))  # the seats' guns take the ids after the seats
+        guns = [{next(gun_ids): gun for gun in SEAT_WEAPONS.get(s, ())} for s in seat_fws]
         m.vehicles[vid] = {"id": vid, "kind": kind, "fw": fw, "seat_fws": seat_fws, "seats": [None] * len(seat_fws),
+                           "guns": guns, "gun_in_hand": [0] * len(seat_fws),
                            "pos": (x + VEHICLE_OFFSET[0], y + VEHICLE_OFFSET[1], z + VEHICLE_OFFSET[2] + VEHICLE_SPACING * k)}
+
+
+def gun_stats(gun):
+    """(magazine, fire interval, range) of a vehicle gun (0 magazine: it never runs out)."""
+    return VEHICLE_WEAPONS.get(gun, (0.0, WEAPON_TIMING[0], DEFAULT_RANGE))
+
+
+def seat_gun(m, peer, wid):
+    """The flyweight of gun object wid if it is on the seat the player sits in, else None."""
+    seated = getattr(peer, "vehicle", None)
+    v = seated and m.vehicles.get(seated[0])
+    return v["guns"][seated[1]].get(wid) if v else None
 
 
 def show_vehicle(server, peer, v):
     """A vehicle: GS_Object_Attach_Object (19,50001) with no owner, its flyweight and its kind's snapshot
     (snapshots.vehicle), whose seats show who is in them."""
-    seats = [(fw, v["id"] + 1 + i, snapshots.seat(i, occupant.player_rid if occupant else -1))
-             for i, (fw, occupant) in enumerate(zip(v["seat_fws"], v["seats"]))]
+    seats = []
+    for i, (fw, occupant) in enumerate(zip(v["seat_fws"], v["seats"])):
+        guns = []
+        for wid, gun in v["guns"][i].items():
+            ammo, interval = gun_stats(gun)[:2]
+            guns.append((gun, wid, snapshots.weapon(estab_id=v["id"], pos=v["pos"], ammo=ammo,
+                                                    timing=(interval,) + WEAPON_TIMING[1:])))
+        seats.append((fw, v["id"] + 1 + i, snapshots.seat(i, occupant.player_rid if occupant else -1, guns,
+                                                          v["gun_in_hand"][i])))
     send_game_event(server, peer, 19, 50001, struct.pack("<III", 0, v["fw"], v["id"])
                     + snapshots.vehicle(v["kind"], seats, pos=v["pos"], power=VEHICLE_POWER.get(v["fw"])) + b"\x00")
 
@@ -4807,6 +4842,7 @@ def board_vehicle(server, peer, body):
         if v is None or v["seats"][i] is not None or math.dist(peer.pos, v["pos"]) > BOARD_REACH:
             return log(f"[game] {peer.name} could not board: {body[4:12].hex()}")
         v["seats"][i], peer.vehicle = peer, (v["id"], i)
+        peer.robot_fire = (peer.fire_interval, peer.fire_range)  # the robot's gun, back on getting out
         m.broadcast(19, 50320, struct.pack("<III", peer.player_rid, v["id"], i))
     log(f"[game] {peer.name} boarded vehicle {v['id']} seat {i}")
 
@@ -4820,7 +4856,9 @@ def unboard_vehicle(server, peer, body=None):
         if not m or not seated:
             return
         v = m.vehicles.get(seated[0])
-        peer.vehicle = None
+        peer.vehicle, peer.fire_gun = None, None
+        peer.trigger += 1  # a burst from the seat's gun stops
+        peer.fire_interval, peer.fire_range = getattr(peer, "robot_fire", (peer.fire_interval, peer.fire_range))
         if v is None or v["seats"][seated[1]] is not peer:
             return
         v["seats"][seated[1]] = None
@@ -4830,6 +4868,29 @@ def unboard_vehicle(server, peer, body=None):
             placed(peer)
         m.broadcast(19, 50321, struct.pack("<III3f", peer.player_rid, v["id"], seated[1], *pos))
     log(f"[game] {peer.name} got out of vehicle {v['id']}")
+
+
+def change_gun(server, peer, body):
+    """Q in a seat with more than one gun (the Falcon pilot's gun and rockets): RequestChangeEquip (9,40325) u32
+    vehicle | u32 seat number | u32 gun index, after the f32 envelope. The client keeps firing the old gun until
+    ConfirmChangeEquip (19,50325) u32 vehicle | u32 seat | u32 gun index (handler Game.dll 0x1028e890 ->
+    Seat::ConfirmChangeEquip), sent to everyone."""
+    if len(body) < 16:
+        return
+    vid, seat, index = struct.unpack_from("<III", body, 4)
+    with GAME_LOCK:
+        m = getattr(peer, "match", None)
+        if not m or getattr(peer, "vehicle", None) != (vid, seat) or peer.player_dead:
+            return
+        v = m.vehicles.get(vid)
+        if v is None or not index < len(v["guns"][seat]) or index == v["gun_in_hand"][seat]:
+            return
+        if m.now - getattr(peer, "switched_at", -SWITCH_GAP) < SWITCH_GAP:
+            return  # each change goes to everyone reliably: a client flipping guns can not flood them
+        peer.switched_at = m.now
+        v["gun_in_hand"][seat] = index
+        peer.trigger += 1  # a burst from the other gun stops
+        m.broadcast(19, 50325, struct.pack("<III", vid, seat, index))
 
 
 def change_seat(server, peer, body):
@@ -4850,6 +4911,7 @@ def change_seat(server, peer, body):
             return
         old = seated[1]
         v["seats"][old], v["seats"][want], peer.vehicle = None, peer, (vid, want)
+        peer.trigger += 1  # a burst from the old seat's gun stops
         m.broadcast(19, 50323, struct.pack("<IIII", peer.player_rid, vid, old, want))
     log(f"[game] {peer.name} moved from seat {old} to seat {want} of vehicle {vid}")
 
@@ -5303,9 +5365,11 @@ def fire_tick(server, peer, trig, n):
                 aim = at
                 if hit_player(server, m, victim, WEAPON_DAMAGE, peer.name, peer):
                     peer.fire = (origin, aim, None)
-        rid = peer.player_rid
-        m.broadcast(19, 50122, lambda v: struct.pack("<III3f3fIfI", rid, part_base(v, rid) + 4, 0, *origin, *aim,
-                                                      0, WEAPON_AMMO, 1), reliable=False, skip=peer)
+        rid, gun = peer.player_rid, getattr(peer, "fire_gun", None)
+        # the remote shot names the gun by its object id alone (EquipManager::GetSystemPart), so a seat's gun is
+        # shown firing just as the robot's own
+        m.broadcast(19, 50122, lambda v: struct.pack("<III3f3fIfI", rid, gun or part_base(v, rid) + 4, 0, *origin,
+                                                      *aim, 0, WEAPON_AMMO, 1), reliable=False, skip=peer)
         m.later(peer.fire_interval, fire_tick, server, peer, trig, n + 1)
 
 
@@ -5817,6 +5881,8 @@ def on_game_message(server, peer, raw):
         unboard_vehicle(server, peer, body)
     elif key == (9, 40323):
         change_seat(server, peer, body)
+    elif key == (9, 40325):
+        change_gun(server, peer, body)
     elif key[0] == 9 and key[1] in VEHICLE_MOVES:
         vehicle_move(server, peer, key[1], body)
     elif key == (9, 40110):
@@ -5831,7 +5897,15 @@ def on_game_message(server, peer, raw):
         with GAME_LOCK:
             peer.trigger += 1
             # a robot with its weapon put away can not fire: only a cheating client sends this
-            if msg.type == 40122 and len(body) >= 36 and not peer.player_dead and peer.equip_slot:
+            # In a vehicle only the seat's own guns fire (each with its fire rate and range); the robot's is put away
+            gun = seat_gun(m, peer, struct.unpack_from("<I", body, 4)[0]) if len(body) >= 8 else None
+            if msg.type == 40122 and getattr(peer, "vehicle", None) and gun is None:
+                return
+            if msg.type == 40122 and len(body) >= 36 and not peer.player_dead and (peer.equip_slot or gun):
+                peer.fire_gun = struct.unpack_from("<I", body, 4)[0] if gun else None
+                if gun:
+                    _, peer.fire_interval, rng = gun_stats(gun)
+                    peer.fire_range = max(rng * RANGE_MARGIN, MIN_RANGE)
                 origin, aim = struct.unpack_from("<3f", body, 12), struct.unpack_from("<3f", body, 24)
                 if all(math.isfinite(v) for v in origin + aim):
                     # the muzzle must be at the robot: a client can not shoot from next to its target
