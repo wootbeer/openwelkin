@@ -1138,7 +1138,19 @@ ls.show_vehicle(server, pb, falcon)
 step()
 ok &= check("vehicle guns: the seat snapshot says which gun is in use",
             any(struct.pack("<IiiI", 1, -1, -1, 0) in b for b in got(B, 50001)))
+ok &= check("vehicle ranking: a kill from a seat counts for the vehicle, the feed shows the gun",
+            ls.kill_weapon(pa) == 4008 and ls.feed_weapon(pa) == 400831)
+body = ls.ranked_weapons_body()
+tabs, off = [], 4
+for _ in range(struct.unpack_from("<I", body)[0]):
+    kind, wid = struct.unpack_from("<II", body, off)
+    name, off = ls.read_wstr(body, off + 8)
+    tabs.append((kind, wid, name))
+ok &= check("vehicle ranking: the Vehicle tab lists the vehicles there", tabs[-4:] == [
+    (2, 4001, "Cavy"), (2, 4011, "Dark Wolf"), (2, 4012, "Lancer"), (2, 4008, "Falcon")] and tabs[0][0] == 1)
+ok &= check("vehicle ranking: and has their lists", ls.Session.ranked(4008) and not ls.Session.ranked(4024))
 board(A, fid + 1, typ=40321, who=fid)
+ok &= check("vehicle ranking: out of it, for the robot's weapon", ls.kill_weapon(pa) == ls.loadout_weapon(a_cid))
 ok &= check("vehicle guns: getting out gives back the robot's gun", pa.fire_interval == ls.weapon_stats(
     ls.loadout_weapon(a_cid))[1][0] and pa.fire_gun is None)
 ls.VEHICLE_TEST, ls.TEST_VEHICLE_NAMES = False, []

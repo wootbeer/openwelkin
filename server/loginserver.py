@@ -2186,20 +2186,22 @@ class Session:
     # show. A list (15,15102), observer 0x1035d810, has the Honor layout. Its request, seen in game 2026-11-03:
     # u8 period | u32 kind | u32 weapon | u32 first row | u32 rows (20). My place (15,15103): u32 character id | u8
     # period | u32 kind | u32 weapon, reply u32 place | u32 score. The score is kills with that weapon.
+    # The Vehicle tab is the same with kind 2 and a vehicle (ranked_vehicles); its kills are those made from a seat.
     def on_ranked_weapons(self, msg):
-        body = struct.pack("<I", len(RANKED_WEAPONS))
-        for wid in RANKED_WEAPONS:
-            body += struct.pack("<II", 1, wid) + wstr(PRODUCTS[wid]["name"])
-        self.reply(msg, body)
+        self.reply(msg, ranked_weapons_body())
+
+    @staticmethod
+    def ranked(wid):
+        return wid in RANKED_WEAPONS or wid in ranked_vehicles()
 
     def on_weapon_rank_list(self, msg):
         period, _, wid, first, count = struct.unpack_from("<BIIII", msg.body) if len(msg.body) >= 17 else (1, 1, 0, 0, 0)
-        rows = STORE.top(f"weapon{wid}", PERIODS.get(period)) if wid in RANKED_WEAPONS else []
+        rows = STORE.top(f"weapon{wid}", PERIODS.get(period)) if self.ranked(wid) else []
         self.send_rank_rows(msg, rows, first, count)
 
     def on_my_weapon_rank(self, msg):
         cid, period, _, wid = struct.unpack_from("<IBII", msg.body) if len(msg.body) >= 13 else (0, 1, 1, 0)
-        rows = STORE.top(f"weapon{wid}", PERIODS.get(period)) if wid in RANKED_WEAPONS else []
+        rows = STORE.top(f"weapon{wid}", PERIODS.get(period)) if self.ranked(wid) else []
         self.send_my_rank(msg, cid, rows)
 
     def send_rank_rows(self, msg, rows, first, count):
@@ -4743,6 +4745,34 @@ def test_vehicle_names(raw):
 
 TEST_VEHICLE_NAMES = test_vehicle_names(os.environ.get("MW_TEST_VEHICLE", ""))  # test: parked by each spawn
 VEHICLE_TEST = bool(TEST_VEHICLE_NAMES)
+
+
+def ranked_vehicles():
+    """The Ranking window's Vehicle tab buttons: the vehicles there are (the test ones), by flyweight id, which is
+    also their product id (its name: Cavy, Dark Wolf, Lancer, Falcon). Kills from any seat count."""
+    return [TEST_VEHICLES[n][1] for n in TEST_VEHICLE_NAMES] if VEHICLE_TEST else []
+
+
+def ranked_weapons_body():
+    """CS_RankedWeaponFlyweight (15,15108): the Weapon tab's buttons (kind 1), then the Vehicle tab's (kind 2)."""
+    tabs = [(1, wid) for wid in RANKED_WEAPONS] + [(2, fw) for fw in ranked_vehicles() if fw in PRODUCTS]
+    body = struct.pack("<I", len(tabs))
+    for kind, wid in tabs:
+        body += struct.pack("<II", kind, wid) + wstr(PRODUCTS[wid]["name"])
+    return body
+
+
+def feed_weapon(peer):
+    """The weapon flyweight a kill feed line shows: the seat's gun when the shot came from one."""
+    m, gun = getattr(peer, "match", None), getattr(peer, "fire_gun", None)
+    return (m and gun and seat_gun(m, peer, gun)) or loadout_weapon(peer.cid)
+
+
+def kill_weapon(peer):
+    """What a kill counts for in the Ranking window: the vehicle the player sits in, else the robot's weapon."""
+    m, seated = getattr(peer, "match", None), getattr(peer, "vehicle", None)
+    v = m and seated and m.vehicles.get(seated[0])
+    return v["fw"] if v else loadout_weapon(peer.cid)
 VEHICLE_OFFSET = (12.0, 0.0, 0.0)  # where the first test vehicle stands from the spawn point
 VEHICLE_SPACING = 14.0  # and the next ones, further along z
 BOARD_REACH = 20.0  # how far from a vehicle a player may get in (its BoardLoc points are a few units out)
@@ -5284,7 +5314,7 @@ def hit_dummy(server, m, shooter, rid):
     t["dead"] = True
     log(f"[game] {t['name']} destroyed by {shooter.name}")
     m.broadcast(19, 50107, struct.pack("<Iff", rid, 0.0, 0.0))
-    kill_report(m, t["name"], shooter.name, loadout_weapon(shooter.cid), DUMMY_NATION, nation_of(shooter.cid))
+    kill_report(m, t["name"], shooter.name, feed_weapon(shooter), DUMMY_NATION, nation_of(shooter.cid))
     credit_kill(server, shooter, "a target robot")
     m.later(RESPAWN_DELAY, relive_target, m, rid)
     return True
@@ -5310,7 +5340,7 @@ def hit_player(server, m, victim, damage, killer_name, killer=None, suicide=Fals
     if suicide:  # no killer name: a client whose own name is the killer counts a kill streak; weapon 0 = no feed line
         kill_report(m, victim.name, "", 0, nation_of(victim.cid), nation_of(victim.cid))
     else:
-        kill_report(m, victim.name, killer_name, loadout_weapon(killer.cid) if killer else DEFAULT_WEAPON,
+        kill_report(m, victim.name, killer_name, feed_weapon(killer) if killer else DEFAULT_WEAPON,
                     nation_of(victim.cid), nation_of(killer.cid) if killer else DUMMY_NATION)
     if killer and team_kill(killer, victim):  # no score for it: no kill, honor, crystal or Comm. Credit
         STORE.add_log(killer.cid, f"Destroyed team mate {victim.name} (no reward)")
@@ -5561,7 +5591,7 @@ def award_kill(server, peer, victim_text="a target robot", player=False):
     send_game_event(server, peer, 19, 30201, struct.pack("<III", peer.cid, KILL_PAY, 0))
     front = FRONT_OF.get(getattr(peer, "bfid", None))
     extra = {f"front{front}": KILL_HONOR} if front else {}  # contribution: honor earned on that battlefront
-    extra[f"weapon{loadout_weapon(peer.cid)}"] = 1  # the Ranking window's Weapon tab
+    extra[f"weapon{kill_weapon(peer)}"] = 1  # the Ranking window's Weapon and Vehicle tabs
     record_stats(peer, kills=1, honor=KILL_HONOR, crystal=KILL_PAY, money=KILL_PAY, **extra)
     STORE.add_log(peer.cid, f"Destroyed {victim_text} (+{KILL_HONOR} honor, +{KILL_PAY} crystal)")
     m = getattr(peer, "match", None)

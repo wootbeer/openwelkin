@@ -259,7 +259,12 @@ reply layout, and answer with real data.
       u8 period | u32 kind | u32 weapon | u32 first row | u32 rows; (15,15103) my place, u32 character id | u8 period |
       u32 kind | u32 weapon. The emulator had read the kind as the weapon (every list came back empty); fixed. Two
       Thunder kills showed as "tester 2" under Thunder
-- [ ] Vehicle tab: no vehicles yet
+- [x] Vehicle tab, 2026-12-08: with MW_TEST_VEHICLE its buttons are the vehicles there (15108 kind 2, id = the
+      vehicle flyweight, also its product: Cavy, Dark Wolf, Lancer, Falcon), and a kill made from any seat counts
+      in stat "weapon<vehicle>" (per period too) instead of the robot's weapon. The kill feed (19,50151) then names
+      the seat's gun flyweight. Real client: the tab showed Dark Wolf, Lancer, Falcon; a target robot killed from the
+      Lancer gunner seat put "1 tester ... 1" under Lancer, Daily; the feed line showed a gun icon. The My Ranking
+      line stayed empty (15103 was answered); not looked at yet
 
 ## Vehicles (not started; research 2026-11-20, offline)
 - [ ] The client has a whole vehicle system. data/flyweights/Vehicle: 32 entries, classes FWheelVehicle (Cavy 4001,
@@ -423,7 +428,8 @@ reply layout, and answer with real data.
     and Wolf gunner seats (PassengerController, seat type 6): the turret turns and fires, the Wolf gun 4 shots of
     250 out of 1000. Falcon (Mars Front): Q switched from the gun to the rockets (HUD 14 of 16 after two). Once,
     Bravo in the Wolf gunner seat could neither turn nor fire (no 40122 sent), while the tester in the same seat
-    could; not known why (that client's input?). Not done: damage to and from vehicles, ammo kept by the server.
+    could; not known why (that client's input?). Not done: damage to and from vehicles (a seat gun hits like a
+    Viper, 40), ammo kept by the server.
 - [x] Request read in game 2026-11-03: u8 period (1 Total, 2 Monthly, 3 Weekly, 4 Daily) | u32 first row | u32 rows
       (20); Shooting (15100) has one more u8 in front. My place: u32 character id | u8 period. The u32 after the camp
       byte is a team id: anything but 0 makes the client ask UpdateTeamInfo (15,15023) once per row, so 0 is sent
