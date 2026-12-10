@@ -401,8 +401,11 @@ reply layout, and answer with real data.
     driver"; on the ground (+0xb8, set from the wheels' contacts) the step zeroes throttle and speed. The 3 u32 at
     the start of the aircraft snapshot are those same three inputs (0x102b2f10), so zeros are right. The two
     states at estab +0x2d0 / +0x344 only switch the landing-gear animation.
-  - Open: getting out in the air leaves the empty plane hanging there (held by hold_parked at the last driver's
-    spot) while the pilot drops to the ground. The server does not know the ground height under it.
+  - Getting out in the air left the empty plane hanging there (held by hold_parked at the last driver's spot) while
+    the pilot dropped to the ground. 2026-12-10, offline (tools/test_match.py): when the driver gets out more than 3
+    above where the vehicle would stand, it is put on the map's ground under it (data/maps .hmd, at the height above
+    the ground it was first put at) and leveled with its heading kept; not over a building, rock or bridge (the
+    .walls in the way), nor on a map with no ground data. Not tried in the real client yet.
   - Speed check for drivers, 2026-12-08 offline: a driver's moves and heartbeats may take the vehicle twice its
     flyweight's MaxVelocity a second (Cavy 22, Wolf 10, Lancer 20, Falcon 61; 100 if none), with 2 s of it banked;
     falling is free; MW_MOVE_CHECK=0 turns it off with the robots' check. A move past that is not passed on and

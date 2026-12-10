@@ -4941,7 +4941,41 @@ def unboard_vehicle(server, peer, body=None):
             peer.pos = pos
             placed(peer)
         m.broadcast(19, 50321, struct.pack("<III3f", peer.player_rid, v["id"], seated[1], *pos))
+        if seated[1] == 0 and not v["dead"]:
+            settle_vehicle(m, v)
     log(f"[game] {peer.name} got out of vehicle {v['id']}")
+
+
+SETTLE_ABOVE = 3.0  # an empty vehicle more than this above where it would stand on the ground is brought down
+
+
+def settle_vehicle(m, v):
+    """A vehicle whose driver got out in the air (a Falcon pilot) would hang there, held by hold_parked where the
+    driver left it. It is put on the map's ground under it instead, as high above the ground as it was put at
+    first, and leveled (its heading kept). Left as it is: a vehicle not that high, one off the map or on a map with
+    no ground data, and one with a building, rock or bridge under it (it may stand on it)."""
+    t = m.terrain
+    x, y, z = v["pos"]
+    ground, home_ground = (t.height(x, z), t.height(v["home"][0], v["home"][2])) if t else (None, None)
+    if ground is None or home_ground is None:
+        return
+    low = ground + max(v["home"][1] - home_ground, 0.0)
+    if y <= low + SETTLE_ABOVE or (m.walls is not None and not m.walls.clear((x, y, z), (x, low, z))):
+        return
+    v["pos"] = (x, low, z)
+    v["rot"] = level(v.get("rot", UPRIGHT))
+    log(f"[game] vehicle {v['id']} left in the air at {y:.1f}, put on the ground at {low:.1f}")
+
+
+def level(rot):
+    """A rotation turned only about the up axis, with the heading of rot. Elements 0 and 2 are cos and sin of the
+    heading in either row or column order, so this does not need to know which the client uses."""
+    c, s = rot[0], rot[2]
+    n = math.hypot(c, s)
+    if not (n > 1e-3 and math.isfinite(n)):
+        return UPRIGHT
+    c, s = c / n, s / n
+    return (c, 0.0, s, 0.0, 1.0, 0.0, -s, 0.0, c)
 
 
 def unboard_spot(v):

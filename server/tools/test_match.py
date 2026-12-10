@@ -11,6 +11,7 @@ import random
 import struct
 import sys
 import time
+import types
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the tools folder out
@@ -973,6 +974,49 @@ ok &= check("vehicles: getting out puts the robot beside the vehicle", v["seats"
 sunk = dict(v, pos=(v["home"][0], v["home"][1] - 4.0, v["home"][2]))
 ok &= check("vehicles: out of a vehicle that sank, the robot is put above where it stood at first",
             ls.unboard_spot(sunk)[1] == v["home"][1] + ls.UNBOARD_OFFSET[1])
+
+
+class FlatGround:
+    def __init__(self, y):
+        self.y = y
+
+    def height(self, x, z):
+        return self.y
+
+
+class Blocked:
+    def clear(self, a, b):
+        return False
+
+
+def settled(pos, terrain=FlatGround(v["home"][1] - 1.0), walls=None, rot=None):
+    car = dict(v, pos=pos, **({"rot": rot} if rot else {}))
+    ls.settle_vehicle(types.SimpleNamespace(terrain=terrain, walls=walls), car)
+    return car
+
+
+hx, hy, hz = v["home"]
+yaw = (0.6, 0.0, 0.8, 0.0, 1.0, 0.0, -0.8, 0.0, 0.6)
+tilted = (0.3, 0.866, 0.4, -0.52, 0.5, -0.69, -0.8, 0.0, 0.6)  # same heading, nose up
+up = settled((hx + 30.0, hy + 40.0, hz), rot=tilted)
+ok &= check("vehicles: left in the air, it is put on the ground under it, leveled with its heading kept",
+            up["pos"] == (hx + 30.0, hy, hz) and all(abs(a - b) < 1e-6 for a, b in zip(up["rot"], yaw)))
+ok &= check("vehicles: not brought down when near the ground, with no ground data, off the map or over a building",
+            settled((hx, hy + 2.0, hz))["pos"] == (hx, hy + 2.0, hz)
+            and settled((hx, hy + 40.0, hz), terrain=None)["pos"] == (hx, hy + 40.0, hz)
+            and settled((hx, hy + 40.0, hz), terrain=types.SimpleNamespace(height=lambda x, z: None))["pos"]
+            == (hx, hy + 40.0, hz)
+            and settled((hx, hy + 40.0, hz), walls=Blocked())["pos"] == (hx, hy + 40.0, hz))
+ok &= check("vehicles: a heading that can not be read levels to upright",
+            ls.level((0.0, 1.0, 0.0) * 3) == ls.UPRIGHT and ls.level((float("nan"),) * 9) == ls.UPRIGHT)
+mv.terrain, mv.walls, keep = FlatGround(hy - 1.0), None, (mv.terrain, mv.walls)
+board(A, vid + 1)
+v["pos"] = (hx, hy + 40.0, hz)
+board(A, vid + 1, typ=40321)
+ok &= check("vehicles: the driver getting out in the air drops the robot there and the vehicle to the ground",
+            v["pos"] == (hx, hy, hz) and pa.pos[1] == hy + 40.0 + ls.UNBOARD_OFFSET[1])
+mv.terrain, mv.walls = keep
+v["pos"] = v["home"]
 pb.protected_until = 0.0
 ls.hit_player(server, mv, pb, ls.PLAYER_HP, "test")
 ok &= check("vehicles: a player who dies gets out", v["seats"] == [None, None] and pb.vehicle is None)
