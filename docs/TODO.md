@@ -264,7 +264,7 @@ reply layout, and answer with real data.
       in stat "weapon<vehicle>" (per period too) instead of the robot's weapon. The kill feed (19,50151) then names
       the seat's gun flyweight. Real client: the tab showed Dark Wolf, Lancer, Falcon; a target robot killed from the
       Lancer gunner seat put "1 tester ... 1" under Lancer, Daily; the feed line showed a gun icon. The My Ranking
-      line stayed empty (15103 was answered); not looked at yet
+      line stayed empty, as it should: the client shows it only past place 18 (see above)
 
 ## Vehicles (not started; research 2026-11-20, offline)
 - [ ] The client has a whole vehicle system. data/flyweights/Vehicle: 32 entries, classes FWheelVehicle (Cavy 4001,
@@ -428,8 +428,25 @@ reply layout, and answer with real data.
     and Wolf gunner seats (PassengerController, seat type 6): the turret turns and fires, the Wolf gun 4 shots of
     250 out of 1000. Falcon (Mars Front): Q switched from the gun to the rockets (HUD 14 of 16 after two). Once,
     Bravo in the Wolf gunner seat could neither turn nor fire (no 40122 sent), while the tester in the same seat
-    could; not known why (that client's input?). Not done: damage to and from vehicles (a seat gun hits like a
-    Viper, 40), ammo kept by the server.
+    could; not known why (that client's input?). Not done: ammo kept by the server; a seat gun's own damage (the
+    data has none: VehicleWeaponBullet gives only DamageRange, so it hits like a Viper, 40).
+  - Damage to vehicles, 2026-12-09: armor is the vehicle flyweight's MaxArmor (a container, data1: Cavy and Falcon
+    650, Lancer 1850, Wolf 3000). A vehicle stops the client's shot ray (robots do not), so the shot lands on its
+    side; the vehicle hit is the one nearest the landing point, within 7 of its middle (a Falcon side shot landed
+    5.8 out). An empty vehicle can be hit by anyone, a crewed one only by the other side; the crew inside can not
+    be shot. GS_Object_Armor (50005) is for robots only: vehicles take UpdateEstabArmor (19,50308) u32 vehicle |
+    u32 n | n x f32 armor (handler 0x10293410 -> Establishment::UpdateArmor 0x1028d6e0). At zero, EstabStateChanged
+    (19,50221) u32 vehicle | u8 state 3 (handler 0x1028e4c0: 1 -> vtable +0xb0, 2 -> +0xac, 3 -> +0xa8): it blows
+    up and is gone. The crew die with it (kills for the shooter) and the shooter gets a "vehicles" stat (the Battle
+    Report's vehicles destroyed). 20 s later the wreck is taken away (50002) and a new one with new ids is put where
+    the first stood: sending the wreck state 1 showed it again, but G no longer got in.
+    Real client 2026-12-09: the tester destroyed an empty Falcon (17 Viper hits; smoke, then gone) and a new one
+    came back that G got into; with Bravo (Federal for the test) driving the Lancer, the tester's shots destroyed
+    it, Bravo died with it ("tester -> Bravo" feed, K/D 1/0 and 0/1, +10 honor) and a new Lancer came 20 s later.
+    Open: nearest-middle can pick the wrong one of two vehicles side by side (a long Falcon's nose next to the
+    Lancer gave the Lancer); on the other client a crewed, parked Falcon sank into the ground and could not be
+    seen (only parked vehicles with no driver get the server's heartbeat); after getting out of the Falcon in the
+    Training Ground the tester was put under the ground.
 - [x] Request read in game 2026-11-03: u8 period (1 Total, 2 Monthly, 3 Weekly, 4 Daily) | u32 first row | u32 rows
       (20); Shooting (15100) has one more u8 in front. My place: u32 character id | u8 period. The u32 after the camp
       byte is a team id: anything but 0 makes the client ask UpdateTeamInfo (15,15023) once per row, so 0 is sent

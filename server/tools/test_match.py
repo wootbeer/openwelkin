@@ -1153,6 +1153,65 @@ board(A, fid + 1, typ=40321, who=fid)
 ok &= check("vehicle ranking: out of it, for the robot's weapon", ls.kill_weapon(pa) == ls.loadout_weapon(a_cid))
 ok &= check("vehicle guns: getting out gives back the robot's gun", pa.fire_interval == ls.weapon_stats(
     ls.loadout_weapon(a_cid))[1][0] and pa.fire_gun is None)
+# damage to vehicles: its armor from the data; shots at a crewed one of the other side hit it, not the crew inside
+lancer = kinds[4012]
+lid, b_model = lancer["id"], ls.STORE.by_id(b_cid)["model"]
+ls.STORE.by_id(b_cid)["model"] = ls.FEDERAL if ls.nation_of(a_cid) != ls.FEDERAL else ls.ALLIANCE
+ls.show_vehicle(server, pa, lancer)
+step()
+ok &= check("vehicle damage: armor from the data", (lancer["max_hp"], kinds[4011]["hp"]) == (1850.0, 3000.0)
+            and ls.snapshots.armor_info(1850.0) in next(b for b in got(A, 50001) if struct.unpack_from("<I", b, 8)[0] == lid))
+pb.pos = lancer["pos"]
+board(B, lid + 1, who=lid)
+step(1.0)
+at = (lancer["pos"][0], lancer["pos"][1] + ls.HIT_HEIGHT, lancer["pos"][2])
+pa.pos = (at[0], at[1] + 18.0, at[2])  # from above: the test map's hills would stop a shot from the side
+origin = (pa.pos[0], at[1] + 20.0, at[2])
+ok &= check("vehicle damage: a shot at a crewed vehicle hits it, not who is in it",
+            lancer["seats"][0] is pb and ls.pick_victim(mv, pa, origin, at) is lancer)
+ok &= check("vehicle damage: the crew's own side does not hit it", ls.pick_victim(mv, pb, origin, at) is not lancer)
+wolf = kinds[4011]
+side = (at[0], at[1], at[2] + 5.8 * (1 if wolf["pos"][2] > lancer["pos"][2] else -1))  # toward the Wolf's side
+ok &= check("vehicle damage: the vehicle hit is the one nearest where the shot landed",
+            ls.landed_on_vehicle(mv, pa, (side[0], side[1] + 20.0, side[2]), side, 250.0) is lancer
+            and ls.landed_on_vehicle(mv, pa, (side[0], side[1] + 20.0, side[2]), (side[0], side[1] - 30.0, side[2]),
+                                     250.0) is None)
+far = (at[0], at[1] + 250.0 / ls.RANGE_MARGIN, at[2])
+ok &= check("vehicle damage: a shot at open sky lands on nothing",
+            ls.landed_on_vehicle(mv, pa, far, at, 250.0) is None)
+sent.clear()
+msg(A, 40122, struct.pack("<III3f3fII", 0, ls.part_base(pa, pa.player_rid) + 4, 0, *origin, *at, 0, 0))
+step()
+msg(A, 40125, b"")
+ok &= check("vehicle damage: a hit lowers its armor, told to everyone (50308)", lancer["hp"] == 1850.0 - ls.WEAPON_DAMAGE
+            and got(B, 50308) == [struct.pack("<II4f", lid, 4, *(lancer["hp"],) * 4)])
+lancer["hp"], pb.protected_until = 10.0, 0.0
+sent.clear()
+ok &= check("vehicle damage: at zero it is destroyed", ls.hit_vehicle(server, mv, lancer, ls.WEAPON_DAMAGE, pa))
+step()
+ok &= check("vehicle damage: state 3 to everyone, the crew dies with it, a vehicle destroyed for the shooter",
+            struct.pack("<IB", lid, 3) in got(B, 50221) and pb.player_dead and pb.vehicle is None
+            and lancer["seats"] == [None, None] and ls.STORE.stats(a_cid).get("vehicles") == 1)
+ok &= check("vehicle damage: a wreck takes no more hits", not ls.hit_vehicle(server, mv, lancer, 40.0, pa)
+            and ls.pick_victim(mv, pa, origin, at) is None)
+pa.pos = lancer["pos"]
+board(A, lid + 1, who=lid)
+ok &= check("vehicle damage: no getting in a wreck", lancer["seats"][0] is None)
+ls.show_vehicle(server, pa, lancer)
+step()
+ok &= check("vehicle damage: a wreck is shown as one", any(ls.snapshots.armor_info(1850.0, 0.0) in b
+                                                         for b in got(A, 50001)))
+sent.clear()
+step(ls.VEHICLE_RESPAWN)
+fresh = next((v for v in mv.vehicles.values() if v["fw"] == 4012), None)
+ok &= check("vehicle damage: later the wreck is taken away and a new one stands where it was put",
+            lid not in mv.vehicles and fresh and fresh["id"] not in (v["id"] for v in kinds.values())
+            and fresh["hp"] == 1850.0 and fresh["pos"] == lancer["home"] and not fresh["dead"]
+            and got(A, 50002) == [struct.pack("<I", lid)]
+            and any(struct.unpack_from("<I", b, 8)[0] == fresh["id"] for b in got(A, 50001)))
+ok &= check("vehicle damage: new ids stay under 2**32", max(mv.vehicles) + 9 < 2 ** 32
+            and ls.VEHICLE_ID + 1000 * 39_999 + 999 < 2 ** 32)
+ls.STORE.by_id(b_cid)["model"] = b_model
 ls.VEHICLE_TEST, ls.TEST_VEHICLE_NAMES = False, []
 for addr in list(server.peers):
     server.close(server.peers[addr], "test over")

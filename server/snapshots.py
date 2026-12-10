@@ -135,11 +135,14 @@ def seat(index, occupant=-1, weapons=(), in_hand=0):
     return out + struct.pack("<IiiI", in_hand, -1, -1, index)
 
 
-def controlled_establishment(functions, seats, pos=(0.0, 0.0, 0.0), rot=IDENTITY, nation=0, hp=2500, state=1):
+def controlled_establishment(functions, seats, pos=(0.0, 0.0, 0.0), rot=IDENTITY, nation=0, hp=2500, state=1,
+                             cur=None):
     """ControlledEstab::WriteSnapshot (0x10284e90), what vehicles are: Establishment (as in establishment(), with its
     seats) | u32 trans state (ControlledEstab::SetCurrentTransState) | f32 | u32 | 4 x vec3 (physics state: velocities
-    and the like, applied to the vehicle's physics actor). seats: list of (flyweight id, object id, snapshot bytes)."""
-    out = world_object(pos=pos, rot=rot, b=nation, c=2) + armor_info(hp) + b"\x00" + struct.pack("<BBI", 0, state, 0)
+    and the like, applied to the vehicle's physics actor). seats: list of (flyweight id, object id, snapshot bytes).
+    hp: its most armor; cur: what is left (None = all)."""
+    out = world_object(pos=pos, rot=rot, b=nation, c=2) + armor_info(hp, cur) + b"\x00"
+    out += struct.pack("<BBI", 0, state, 0)
     out += struct.pack("<I", len(seats))
     for fw, oid, snap in seats:
         out += struct.pack("<II", fw, oid) + snap
@@ -170,7 +173,7 @@ POWER_KINDS = ("wheel", "tracked")  # kinds whose power block is (Mass, ImpluseF
 NO_NATION = 0xFFFFFFFF  # -1: an establishment anyone may use
 
 
-def vehicle(kind, seats, pos=(0.0, 0.0, 0.0), rot=IDENTITY, nation=NO_NATION, hp=2500, power=None):
+def vehicle(kind, seats, pos=(0.0, 0.0, 0.0), rot=IDENTITY, nation=NO_NATION, hp=2500, power=None, cur=None, state=1):
     """A vehicle of a kind in VEHICLE_TAILS: ControlledEstab with its seats, then the kind's own fields.
     nation (+0x6c): Establishment::RequestBoard (0x1028f8f0) lets a character in only when it equals the
     character's nation (+0x30) or is -1 (real client 2026-11-20: 0 refused everyone).
@@ -178,7 +181,7 @@ def vehicle(kind, seats, pos=(0.0, 0.0, 0.0), rot=IDENTITY, nation=NO_NATION, hp
     tail = VEHICLE_TAILS[kind]
     if power is not None and kind in POWER_KINDS:
         tail += struct.pack("<3f", *power[:3])
-    return controlled_establishment([], seats, pos=pos, rot=rot, nation=nation, hp=hp) + tail
+    return controlled_establishment([], seats, pos=pos, rot=rot, nation=nation, hp=hp, state=state, cur=cur) + tail
 
 
 def armor_info(hp=1000, cur=None):
@@ -187,7 +190,7 @@ def armor_info(hp=1000, cur=None):
     entry 0 as cur/max, and DamageUnit::GetArmor(i) aborts if the list is empty. Also the body of
     GS_Object_Armor (19,50005) after the object id, which is how damage reaches the client."""
     cur = float(hp if cur is None else cur)
-    armor = [(t, hp, cur, cur, 0.0, 0.0, 0.0, -1) for t in range(4)]
+    armor = [(t, int(hp), cur, cur, 0.0, 0.0, 0.0, -1) for t in range(4)]
     return struct.pack("<I", len(armor)) + b"".join(struct.pack("<ii5fi", *a) for a in armor)
 
 

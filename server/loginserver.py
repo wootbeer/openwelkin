@@ -4671,7 +4671,8 @@ def join_match(server, peer):
     for st in m.stations:
         show_station(server, peer, st)
     for v in m.vehicles.values():
-        show_vehicle(server, peer, v)
+        if not v["dead"]:  # a wreck is gone from sight; its new one comes later
+            show_vehicle(server, peer, v)
     for other in m.peers:
         show_player(server, peer, other)
         show_player(server, other, peer)
@@ -4806,17 +4807,56 @@ def load_vehicle_power():
 VEHICLE_POWER = load_vehicle_power()
 
 
+def load_vehicle_armor():
+    """Vehicle flyweight id -> its most armor (MaxArmor, a container: data1) from data/flyweights/Vehicle: Cavy and
+    Falcon 650, Lancer 1850, Dark Wolf 3000."""
+    import xml.etree.ElementTree as ET
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "flyweights", "Vehicle")
+    out = {}
+    for f in os.listdir(root) if os.path.isdir(root) else []:
+        try:
+            d = ET.parse(os.path.join(root, f)).getroot()
+            info = d.find("FileData/DataInfo[@DataName='MaxArmor']")
+            items = list(d.find("FileData"))
+            value = items[items.index(info) + 1]
+            armor = float(value.get("data1") or value.get("data"))
+            if math.isfinite(armor) and armor > 0:
+                out[int(d.find("FileInfo/Info").get("ObjectID"))] = armor
+        except (ET.ParseError, ValueError, KeyError, AttributeError, TypeError, IndexError, IsADirectoryError,
+                PermissionError):
+            continue
+    return out
+
+
+VEHICLE_ARMOR = load_vehicle_armor()
+VEHICLE_HP = 2500.0  # for a vehicle whose flyweight gives no armor
+VEHICLE_HIT_RADIUS = 7.0  # a shot landing this close to a vehicle's middle hit it. The client's shot stops on its
+#                           side: real client 2026-12-09, a shot on a parked Falcon's side landed 5.8 from its middle
+VEHICLE_DRIFT = 3.0  # how far a vehicle may move from where a burst lands and still take it
+VEHICLE_RESPAWN = 20.0  # seconds a destroyed vehicle stays a wreck before it is back where it was put, repaired
+
+
 def add_test_vehicle(m):
     """MW_TEST_VEHICLE: the test vehicles, parked in a row near the match's spawn point."""
     x, y, z = m.bf["spawn"]
     for k, name in enumerate(TEST_VEHICLE_NAMES or ["cavy"]):
-        kind, fw, seat_fws = TEST_VEHICLES[name]
-        vid = VEHICLE_ID + 100 * (m.id % 400_000) + 10 * k  # stays under 2**32; 9 seats at most
-        gun_ids = iter(range(vid + 1 + len(seat_fws), vid + 10))  # the seats' guns take the ids after the seats
-        guns = [{next(gun_ids): gun for gun in SEAT_WEAPONS.get(s, ())} for s in seat_fws]
-        m.vehicles[vid] = {"id": vid, "kind": kind, "fw": fw, "seat_fws": seat_fws, "seats": [None] * len(seat_fws),
-                           "guns": guns, "gun_in_hand": [0] * len(seat_fws),
-                           "pos": (x + VEHICLE_OFFSET[0], y + VEHICLE_OFFSET[1], z + VEHICLE_OFFSET[2] + VEHICLE_SPACING * k)}
+        new_vehicle(m, name, (x + VEHICLE_OFFSET[0], y + VEHICLE_OFFSET[1], z + VEHICLE_OFFSET[2] + VEHICLE_SPACING * k))
+
+
+def new_vehicle(m, name, pos):
+    """A vehicle of TEST_VEHICLES[name] at pos, with ids not used before in this match: each match has 1000 ids
+    (VEHICLE_ID + 1000 x match, under 2**32), 10 a vehicle (it, then its seats, then their guns; 9 at most). A vehicle
+    that comes back after it was destroyed is a new one: the client would not board the old one again."""
+    kind, fw, seat_fws = TEST_VEHICLES[name]
+    m.vehicle_serial = getattr(m, "vehicle_serial", -1) + 1
+    vid = VEHICLE_ID + 1000 * (m.id % 40_000) + 10 * (m.vehicle_serial % 100)
+    gun_ids = iter(range(vid + 1 + len(seat_fws), vid + 10))  # the seats' guns take the ids after the seats
+    guns = [{next(gun_ids): gun for gun in SEAT_WEAPONS.get(s, ())} for s in seat_fws]
+    hp = VEHICLE_ARMOR.get(fw, VEHICLE_HP)
+    m.vehicles[vid] = v = {"id": vid, "name": name, "kind": kind, "fw": fw, "seat_fws": seat_fws,
+                           "seats": [None] * len(seat_fws), "guns": guns, "gun_in_hand": [0] * len(seat_fws),
+                           "pos": pos, "home": pos, "max_hp": hp, "hp": hp, "dead": False}
+    return v
 
 
 def gun_stats(gun):
@@ -4844,7 +4884,8 @@ def show_vehicle(server, peer, v):
         seats.append((fw, v["id"] + 1 + i, snapshots.seat(i, occupant.player_rid if occupant else -1, guns,
                                                           v["gun_in_hand"][i])))
     send_game_event(server, peer, 19, 50001, struct.pack("<III", 0, v["fw"], v["id"])
-                    + snapshots.vehicle(v["kind"], seats, pos=v["pos"], power=VEHICLE_POWER.get(v["fw"])) + b"\x00")
+                    + snapshots.vehicle(v["kind"], seats, pos=v["pos"], power=VEHICLE_POWER.get(v["fw"]),
+                                        hp=v["max_hp"], cur=v["hp"], state=3 if v["dead"] else 1) + b"\x00")
 
 
 def vehicle_seat(m, body):
@@ -4869,7 +4910,7 @@ def board_vehicle(server, peer, body):
         if not m or peer not in (m.peers or ()) or peer.player_dead or getattr(peer, "vehicle", None):
             return
         v, i = vehicle_seat(m, body)
-        if v is None or v["seats"][i] is not None or math.dist(peer.pos, v["pos"]) > BOARD_REACH:
+        if v is None or v["dead"] or v["seats"][i] is not None or math.dist(peer.pos, v["pos"]) > BOARD_REACH:
             return log(f"[game] {peer.name} could not board: {body[4:12].hex()}")
         v["seats"][i], peer.vehicle = peer, (v["id"], i)
         peer.robot_fire = (peer.fire_interval, peer.fire_range)  # the robot's gun, back on getting out
@@ -5039,7 +5080,7 @@ def hold_parked(m):
     (NxMat33) | position (SetCorrectPos / SetCorrectRotation) | 4 x vec3 set on its physics actor (vtable +0xe4,
     +0xe0, +0x104, +0x100: velocities and momenta), all 0. Where the last driver left it, else where it was put."""
     for v in m.vehicles.values():
-        if v["seats"][0] is None:
+        if v["seats"][0] is None and not v["dead"]:
             m.broadcast(19, 50363, struct.pack("<I9f3f12f", v["id"], *v.get("rot", UPRIGHT), *v["pos"], *(0.0,) * 12),
                         reliable=False)
 
@@ -5356,6 +5397,48 @@ def hit_player(server, m, victim, damage, killer_name, killer=None, suicide=Fals
     return True
 
 
+def hit_vehicle(server, m, v, damage, shooter):
+    """Damage a vehicle: UpdateEstabArmor (19,50308, handler Game.dll 0x10293410): u32 vehicle | u32 n | n x f32 armor
+    -> Establishment::UpdateArmor (0x1028d6e0), which sets each armor entry's current value (at most its max;
+    GS_Object_Armor 50005 is for robots only). At zero it is destroyed: EstabStateChanged (19,50221): u32 vehicle |
+    u8 state (1 normal -> vtable +0xb0, 2 -> +0xac, 3 destroyed -> +0xa8, 0x1028fb80 on a vehicle, which looks
+    at the robots in its seats). Real client 2026-12-09: state 3 blows it up and it is gone. Everyone in it dies with
+    it; the shooter gets the kills and a vehicle destroyed. After VEHICLE_RESPAWN a new one stands where it was put
+    (renew_vehicle)."""
+    if v["dead"]:
+        return False
+    v["hp"] = max(0.0, v["hp"] - damage)
+    m.broadcast(19, 50308, struct.pack("<II4f", v["id"], 4, *(v["hp"],) * 4))
+    if v["hp"] > 0:
+        return False
+    v["dead"] = True
+    log(f"[game] vehicle {v['id']} destroyed by {shooter.name}")
+    m.broadcast(19, 50221, struct.pack("<IB", v["id"], 3))
+    for crew in [p for p in v["seats"] if p]:
+        if not hit_player(server, m, crew, crew.player_hp, shooter.name, shooter):
+            unboard_vehicle(server, crew)  # spawn protection: out of the wreck, alive
+    record_stats(shooter, vehicles=1)
+    STORE.add_log(shooter.cid, f"Destroyed a {PRODUCTS.get(v['fw'], {}).get('name', 'vehicle')}")
+    m.later(VEHICLE_RESPAWN, renew_vehicle, server, m, v["id"])
+    return True
+
+
+def renew_vehicle(server, m, vid):
+    """A destroyed vehicle is taken away (GS_Object_Detach_Object 19,50002) and a new one of its kind, with new ids,
+    is put where the first one was. Sending the wreck back to state 1 (50221) showed it again, but G no longer got
+    in (real client 2026-12-09)."""
+    with GAME_LOCK:
+        v = m.vehicles.get(vid)
+        if m.peers is None or v is None or not v["dead"]:
+            return
+        del m.vehicles[vid]
+        m.broadcast(19, 50002, struct.pack("<I", vid))
+        fresh = new_vehicle(m, v["name"], v["home"])
+        for p in list(m.peers):
+            show_vehicle(server, p, fresh)
+        log(f"[game] vehicle {vid} replaced by {fresh['id']}")
+
+
 def suicide(server, peer):
     """F12 in battle ("suicide" in InputConfig_Default.ini), Yes on "You sure to Suicide?" (Robot::Suicide
     0x1023d900, RobotSuicideConfirmCallback): (9,40110), empty. The player's robot is destroyed: a death, no kill
@@ -5388,6 +5471,12 @@ def fire_tick(server, peer, trig, n):
             if t and not t["dead"] and in_range(peer, t["pos"]) and m.sees(origin, at):
                 aim = at
                 if hit_dummy(server, m, peer, victim):
+                    peer.fire = (origin, aim, None)
+        elif isinstance(victim, dict):
+            # the burst keeps landing where the trigger was pulled: the vehicle must still be there
+            if (m.vehicles.get(victim["id"]) is victim and in_range(peer, victim["pos"])
+                    and vehicle_gap(victim, aim) <= VEHICLE_HIT_RADIUS + VEHICLE_DRIFT):
+                if hit_vehicle(server, m, victim, WEAPON_DAMAGE, peer):
                     peer.fire = (origin, aim, None)
         elif victim is not None:
             at = (victim.pos[0], victim.pos[1] + HIT_HEIGHT, victim.pos[2])
@@ -5460,6 +5549,27 @@ def shot_reach(fire_range, origin, aim):
     return min(fire_range, landed) if landed < fire_range / RANGE_MARGIN - 1.0 else fire_range
 
 
+def vehicle_gap(v, point):
+    """How far a point is from a vehicle's middle: the vertical line HIT_LOW..HIT_HIGH above where it stands."""
+    x, y, z = v["pos"]
+    return math.dist(point, (x, min(max(point[1], y + HIT_LOW), y + HIT_HIGH), z))
+
+
+def landed_on_vehicle(m, shooter, origin, aim, fire_range):
+    """The vehicle a shot landed on, or None: the one nearest the landing point, within VEHICLE_HIT_RADIUS. An empty
+    vehicle can be hit by anyone; a crewed one only by the other side. A shot at open sky (it ends at the weapon's
+    range) landed on nothing, and nothing may stand between the muzzle and the landing point."""
+    landed = math.dist(origin, aim)
+    if landed >= fire_range / RANGE_MARGIN - 1.0 or landed < 1e-3:
+        return None
+    side = nation_of(shooter.cid)
+    near = [(vehicle_gap(v, aim), v) for v in m.vehicles.values() if not v["dead"]
+            and not any(p is shooter or (side and nation_of(p.cid) == side) for p in v["seats"] if p)]
+    gap, v = min(near, key=lambda h: h[0], default=(math.inf, None))
+    short = [a + (o - a) / landed for o, a in zip(origin, aim)]  # a unit short of it: the vehicle's side is not a wall
+    return v if gap <= VEHICLE_HIT_RADIUS and m.sees(origin, short) else None
+
+
 def pick_victim(m, shooter, origin, aim):
     """What the trigger-pull ray hits: a dummy rid, another player, or None. The client's aim point is where its
     ray met the ground or a wall (remote robots do not stop it), so nothing past that point is hit. A shot at open
@@ -5485,8 +5595,9 @@ def pick_victim(m, shooter, origin, aim):
                 best = (miss, along)
         return best
     if DEBUG:
-        for name, pos in [(t["name"], t["pos"]) for t in m.targets.values()] + [(p.name, p.pos) for p in m.peers
-                                                                                if p is not shooter]:
+        for name, pos in ([(t["name"], t["pos"]) for t in m.targets.values()] + [(p.name, p.pos) for p in m.peers
+                                                                                 if p is not shooter]
+                          + [(f"vehicle {v['id']}", v["pos"]) for v in m.vehicles.values()]):
             center = (pos[0], pos[1] + HIT_HEIGHT, pos[2])
             d = [b - a for a, b in zip(origin, aim)]
             along = sum((c - o) * x for c, o, x in zip(center, origin, d)) / (landed or 1.0)
@@ -5496,17 +5607,23 @@ def pick_victim(m, shooter, origin, aim):
     hits = [(h, rid) for rid, t in m.targets.items() if not t["dead"] and (h := hit(rid, t["pos"])) is not None]
     side = nation_of(shooter.cid)
     for p in m.peers:
-        if p is shooter or p.player_dead or (side and nation_of(p.cid) == side):  # no damage to your own side
+        # no damage to your own side; someone in a vehicle is inside it: shots hit the vehicle
+        if p is shooter or p.player_dead or getattr(p, "vehicle", None) or (side and nation_of(p.cid) == side):
             continue
         if (h := hit(p.player_rid, p.pos)) is not None:
             hits.append((h, p))
+    # A vehicle stops the client's ray (remote robots do not), so a shot that hits one lands on its side: the vehicle
+    # hit is the one nearest the landing point. A robot the shot went through on the way still takes it first.
+    vehicle = landed_on_vehicle(m, shooter, origin, aim, shooter.fire_range)
     if not hits:
-        return None
+        return vehicle
     # The shot goes through a robot's body (HIT_BODY): the nearest such robot stops it. Otherwise it only came near
     # some (HIT_RADIUS forgives aim): the one it passed closest to takes it. Real client 2026-11-12: a dummy 1.5
     # ahead and 1.3 to the side, out of view, took a shot that landed at the feet of the player being aimed at.
     body = [h for h in hits if h[0][0] <= HIT_BODY]
-    return (min(body, key=lambda h: h[0][1]) if body else min(hits, key=lambda h: h[0][0]))[1]
+    if body:
+        return min(body, key=lambda h: h[0][1])[1]
+    return vehicle or min(hits, key=lambda h: h[0][0])[1]
 
 
 def rebuild_robot(server, peer, cid, rid, pos, hp):
@@ -5948,7 +6065,8 @@ def on_game_message(server, peer, raw):
                     if DEBUG:
                         log(f"[game] {peer.name} aim distance {math.dist(origin, aim):.1f}, range {peer.fire_range}")
                     if victim is not None:
-                        what = m.targets[victim]["name"] if isinstance(victim, int) else victim.name
+                        what = (m.targets[victim]["name"] if isinstance(victim, int)
+                                else f"vehicle {victim['id']}" if isinstance(victim, dict) else victim.name)
                         log(f"[game] {peer.name} fires at {what}")
                     fire_tick(server, peer, peer.trigger, 0)
 
