@@ -443,8 +443,11 @@ reply layout, and answer with real data.
     Real client 2026-12-09: the tester destroyed an empty Falcon (17 Viper hits; smoke, then gone) and a new one
     came back that G got into; with Bravo (Federal for the test) driving the Lancer, the tester's shots destroyed
     it, Bravo died with it ("tester -> Bravo" feed, K/D 1/0 and 0/1, +10 honor) and a new Lancer came 20 s later.
-    Open: nearest-middle can pick the wrong one of two vehicles side by side (a long Falcon's nose next to the
-    Lancer gave the Lancer).
+    Once, before the row was lifted (below), a shot at the Falcon's end next to the Lancer gave the Lancer. Real
+    client 2026-12-10, after the lift: four bursts at the Falcon's engines and the Lancer's front, from both sides
+    of the row, each hit the vehicle aimed at; a crewed Falcon showed the pilot's name over it and no robot outside
+    to the other player; the Falcon that came back after Bravo destroyed it stood at the same height (-66.0) on
+    both clients.
   - Sinking, 2026-12-10: the test row was put at the spawn point's height (a robot's feet, -69), but the ground
     under it climbs (-69.0 at the Wolf, -68.6 at the Lancer, -67.4 at the Falcon), so the Falcon started inside the
     ground and slowly sank out of sight (its physics middle -70.1, then -72.0; G found nothing). Getting out put the
