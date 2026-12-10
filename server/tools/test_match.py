@@ -970,6 +970,9 @@ out = got(B, 50321)
 ok &= check("vehicles: getting out puts the robot beside the vehicle", v["seats"] == [None, pb] and pa.vehicle is None
             and len(out) == 1 and struct.unpack_from("<III", out[0]) == (pa.player_rid, vid, 0)
             and struct.unpack_from("<3f", out[0], 12) == tuple(a + b for a, b in zip(v["pos"], ls.UNBOARD_OFFSET)))
+sunk = dict(v, pos=(v["home"][0], v["home"][1] - 4.0, v["home"][2]))
+ok &= check("vehicles: out of a vehicle that sank, the robot is put above where it stood at first",
+            ls.unboard_spot(sunk)[1] == v["home"][1] + ls.UNBOARD_OFFSET[1])
 pb.protected_until = 0.0
 ls.hit_player(server, mv, pb, ls.PLAYER_HP, "test")
 ok &= check("vehicles: a player who dies gets out", v["seats"] == [None, None] and pb.vehicle is None)

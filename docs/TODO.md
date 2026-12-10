@@ -444,9 +444,14 @@ reply layout, and answer with real data.
     came back that G got into; with Bravo (Federal for the test) driving the Lancer, the tester's shots destroyed
     it, Bravo died with it ("tester -> Bravo" feed, K/D 1/0 and 0/1, +10 honor) and a new Lancer came 20 s later.
     Open: nearest-middle can pick the wrong one of two vehicles side by side (a long Falcon's nose next to the
-    Lancer gave the Lancer); on the other client a crewed, parked Falcon sank into the ground and could not be
-    seen (only parked vehicles with no driver get the server's heartbeat); after getting out of the Falcon in the
-    Training Ground the tester was put under the ground.
+    Lancer gave the Lancer).
+  - Sinking, 2026-12-10: the test row was put at the spawn point's height (a robot's feet, -69), but the ground
+    under it climbs (-69.0 at the Wolf, -68.6 at the Lancer, -67.4 at the Falcon), so the Falcon started inside the
+    ground and slowly sank out of sight (its physics middle -70.1, then -72.0; G found nothing). Getting out put the
+    robot 1 above that middle, 3.5 under the ground, and it fell through the map. Now the row stands 2 higher and a
+    player getting out is dropped from 3 above the vehicle, never lower than where it first stood. Real client
+    2026-12-10: the row held still for a minute (Falcon middle -66.0, above the ground), the Falcon kept its height
+    with the tester in it for 30 s, and getting out left the robot standing on the ground beside it (-67.5).
 - [x] Request read in game 2026-11-03: u8 period (1 Total, 2 Monthly, 3 Weekly, 4 Daily) | u32 first row | u32 rows
       (20); Shooting (15100) has one more u8 in front. My place: u32 character id | u8 period. The u32 after the camp
       byte is a team id: anything but 0 makes the client ask UpdateTeamInfo (15,15023) once per row, so 0 is sent

@@ -4774,10 +4774,13 @@ def kill_weapon(peer):
     m, seated = getattr(peer, "match", None), getattr(peer, "vehicle", None)
     v = m and seated and m.vehicles.get(seated[0])
     return v["fw"] if v else loadout_weapon(peer.cid)
-VEHICLE_OFFSET = (12.0, 0.0, 0.0)  # where the first test vehicle stands from the spawn point
+# where the first test vehicle stands from the spawn point; 2 up, since the spawn point is a robot's feet and the
+# ground under the row climbs (Training Ground 1: -69.0 at the Wolf, -68.6 at the Lancer, -67.4 at the Falcon). A
+# vehicle put lower starts inside the ground and sinks out of sight (real client 2026-12-10).
+VEHICLE_OFFSET = (12.0, 2.0, 0.0)
 VEHICLE_SPACING = 14.0  # and the next ones, further along z
 BOARD_REACH = 20.0  # how far from a vehicle a player may get in (its BoardLoc points are a few units out)
-UNBOARD_OFFSET = (-4.0, 1.0, 0.0)  # where a player is put on getting out, from the vehicle
+UNBOARD_OFFSET = (-4.0, 3.0, 0.0)  # where a player is put on getting out, from the vehicle: dropped from above
 
 
 def load_vehicle_power():
@@ -4933,12 +4936,20 @@ def unboard_vehicle(server, peer, body=None):
         if v is None or v["seats"][seated[1]] is not peer:
             return
         v["seats"][seated[1]] = None
-        pos = tuple(a + b for a, b in zip(v["pos"], UNBOARD_OFFSET))
+        pos = unboard_spot(v)
         if peer in (m.peers or ()):
             peer.pos = pos
             placed(peer)
         m.broadcast(19, 50321, struct.pack("<III3f", peer.player_rid, v["id"], seated[1], *pos))
     log(f"[game] {peer.name} got out of vehicle {v['id']}")
+
+
+def unboard_spot(v):
+    """Where a player getting out is put: beside the vehicle, dropped from above. Never lower than where it stood
+    at first: a vehicle that sank into the ground on its driver's client would put the player under it (real
+    client 2026-12-10: out of a Falcon 2.5 under the ground, the robot fell through the map)."""
+    x, y, z = (a + b for a, b in zip(v["pos"], UNBOARD_OFFSET))
+    return x, max(y, v["home"][1] + UNBOARD_OFFSET[1]), z
 
 
 def change_gun(server, peer, body):
