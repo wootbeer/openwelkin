@@ -1060,12 +1060,19 @@ msg(A, 40350, struct.pack("<f", 0.0) + move[:40])
 step()
 ok &= check("driving: bad numbers, another vehicle or a short move are dropped", len(got(B, 50350)) == 1)
 near = (where[0] + 2.0, where[1], where[2])
-beat = struct.pack("<I", vid) + struct.pack("<24f", *([0.5] * 9), *near, *([0.5] * 12))
+turned = (0.6, 0.0, 0.8, 0.0, 1.0, 0.0, -0.8, 0.0, 0.6)
+beat = struct.pack("<I", vid) + struct.pack("<24f", *turned, *near, *([0.5] * 12))
+for skew in ([0.5] * 9, [2.0, 0, 0, 0, 1, 0, 0, 0, 1], [1, 0, 0, 0, 1, 0, 0, 0, -1], [0.0] * 9):
+    step(0.1)  # stretched, flattened, mirrored, nothing: dropped
+    msg(A, 40357, struct.pack("<f", 0.0) + struct.pack("<I", vid) + struct.pack("<24f", *skew, *near, *([0.5] * 12)))
+step()
+ok &= check("driving: a heartbeat whose rotation is not one is dropped", not got(B, 50363) and "rot" not in v
+            and ls.is_rotation(turned) and ls.is_rotation(ls.UPRIGHT))
 step(0.1)
 msg(A, 40357, struct.pack("<f", 0.0) + beat)
 step()
 ok &= check("driving: the heartbeat goes to the others too", got(B, 50363) == [beat])
-ok &= check("driving: the heartbeat's rotation and position are kept", v["rot"] == tuple([0.5] * 9)
+ok &= check("driving: the heartbeat's rotation and position are kept", all(abs(a - b) < 1e-6 for a, b in zip(v["rot"], turned))
             and v["pos"] == near and pa.pos == pb.pos == v["pos"])
 # speed check: a Cavy (MaxVelocity 22) may cover 44 units a second, 88 banked; falling is free
 ls.MOVE_CHECK = True
@@ -1074,7 +1081,7 @@ step(0.1)
 jump = move[:13] + struct.pack("<3f", near[0] + 500.0, near[1], near[2]) + move[25:]
 msg(A, 40350, struct.pack("<f", 0.0) + jump)
 step()
-snap = struct.pack("<I9f3f12f", vid, *([0.5] * 9), *near, *([0.0] * 12))
+snap = struct.pack("<I9f3f12f", vid, *turned, *near, *([0.0] * 12))
 ok &= check("vehicle speed: a jump across the map is dropped, the driver told where the vehicle is",
             v["pos"] == near and pa.pos == near and not got(B, 50350) and got(A, 50363) == [snap])
 step(0.1)
@@ -1104,7 +1111,7 @@ step()
 sent.clear()
 ls.hold_parked(mv)
 step()
-held = struct.pack("<I9f3f12f", vid, *([0.5] * 9), *v["pos"], *([0.0] * 12))
+held = struct.pack("<I9f3f12f", vid, *turned, *v["pos"], *([0.0] * 12))
 ok &= check("parked: no driver, so everyone is told it stands still where it was left",
             got(A, 50363) == [held] and got(B, 50363) == [held])
 msg(B, 40323, struct.pack("<fII", 0.0, vid, 0))

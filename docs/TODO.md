@@ -415,6 +415,11 @@ reply layout, and answer with real data.
     driving each, nothing was dropped. With the Falcon's top speed set to 1 by a test wrapper (2 a second, 4
     banked), flying was dropped ("drove ... 4.1 / 6.9 / 10.1 with 4.0 allowed") and a few seconds later the
     plane was back where the server had it, so the driving client does take CtlEsabHeartMove.
+    2026-12-10, offline: a heartbeat's 3 x 3 must be a rotation (rows of length 1 at right angles, not mirrored,
+    0.05 slack), or it is dropped: before, a driver's client could send a stretched or flattened one, passed on to
+    everyone's physics as it was and sent again every 2 s by hold_parked once the driver got out
+    (tools/test_match.py). Not tried in the real client: if a real heartbeat were not a rotation, the vehicle would
+    no longer be passed on (MW_DEBUG=1 logs "has no rotation: dropped").
   - Seat guns, 2026-12-08: the seat flyweights name only gun points, so the guns are paired by hand
     (loginserver.SEAT_WEAPONS, from data/flyweights/Vehicle/VehicleWeapon by the vehicle's id: Cavy and Wolf gunner,
     Lancer driver (Lancer_Gun) and gunner (MachineGun), Falcon pilot (gun and rockets)) and sent in the seat

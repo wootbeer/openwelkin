@@ -5102,6 +5102,10 @@ def vehicle_move(server, peer, typ, body):
         # a move starts with the position; the heartbeat has a 3 x 3 rotation, then the position (hold_parked keeps
         # both for when the driver gets out). The vehicle and everyone in it are there.
         pos = floats[:3] if kind else floats[9:12]
+        if not kind and not is_rotation(floats[:9]):
+            if DEBUG:
+                log(f"[game] {peer.name}'s heartbeat for vehicle {v['id']} has no rotation: dropped")
+            return  # it goes to the others' physics as it is, and hold_parked would send it again and again
         if not vehicle_move_allowed(server, peer, v, m, pos):
             return
         v["pos"] = pos
@@ -5112,6 +5116,18 @@ def vehicle_move(server, peer, typ, body):
                 rider.pos = v["pos"]
                 placed(rider)
         m.broadcast(19, event, payload, reliable=reliable, skip=peer)
+
+
+def is_rotation(m, slack=0.05):
+    """Is this 3 x 3 (9 floats) a rotation, within slack: rows of length 1 at right angles, not mirrored? A driver's
+    heartbeat carries one; anything else (stretched, flattened, mirrored) is not passed on."""
+    rows = (m[0:3], m[3:6], m[6:9])
+    dot = lambda a, b: a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    if any(abs(dot(r, r) - 1.0) > slack for r in rows) or any(abs(dot(a, b)) > slack for a, b in
+                                                             ((rows[0], rows[1]), (rows[0], rows[2]), (rows[1], rows[2]))):
+        return False
+    a, b, c = rows
+    return dot(a, (b[1] * c[2] - b[2] * c[1], b[2] * c[0] - b[0] * c[2], b[0] * c[1] - b[1] * c[0])) > 0.0
 
 
 PARK_EVERY = 2.0  # seconds between the corrections that hold parked vehicles still
