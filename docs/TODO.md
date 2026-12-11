@@ -428,7 +428,12 @@ reply layout, and answer with real data.
     (IsInWater cleared by hand) out at 10.4, put on the ground at -45.7; on Mars Front out at 160.1, put at
     82.0; both times the Falcon then stood on the ground beside the robot. G does not get out while the plane
     is moving fast: wait a few seconds after letting go of the keys. While flying, the pilot's client also
-    sends (9,40380) (24 bytes, SyncSeatRotation's request), not handled yet.
+    sends (9,40380) (24 bytes, SyncSeatRotation's request). Passed on since 2026-12-11 (offline, from Game.dll):
+    Seat::Update sends f32 | u32 vehicle | u32 seat number | vec3 aim (the seat's +0xb4) when the seat has
+    turned enough or after a second; SyncSeatRotation (19,50380) takes the same 20 bytes (handler 0x1028e7b0 ->
+    establishment vtable +0x9c, seat by its place in the list -> Seat::SyncSeatRotation, which only sets the
+    seat's aim). The server passes it on to the others only for the seat the player is in, finite, at most every
+    1/30 s. Not yet seen in game: whether another player's turret or Falcon gun then turns with it.
   - Test row height, 2026-12-11: Mars Front's spawn point is a drop height 3 above the ground, so the row (spawn
     + 2) hung 5 up in the air. Now each test vehicle stands 2 above the map's ground under it (the .hmd reads 1
     under where robots stand), and only without ground data at the spawn's height + 2. Real client: the Wolf,

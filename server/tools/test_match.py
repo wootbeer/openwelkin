@@ -1198,6 +1198,18 @@ msg(A, 40325, struct.pack("<fIII", 0.0, fid, 0, 1))
 msg(A, 40325, struct.pack("<fIII", 0.0, fid, 0, 0))
 ok &= check("vehicle guns: Q takes the rockets, told to everyone; again at once is ignored",
             got(A, 50325) == got(B, 50325) == [struct.pack("<III", fid, 0, 1)] and falcon["gun_in_hand"] == [1])
+sent.clear()
+aim = (0.1, -0.4, 0.0)
+msg(A, 40380, struct.pack("<fII3f", 0.0, fid, 1, *aim))
+msg(A, 40380, struct.pack("<fII3f", 0.0, fid + 1, 0, *aim))
+msg(A, 40380, struct.pack("<fII3f", 0.0, fid, 0, float("nan"), 0.0, 0.0))
+msg(A, 40380, struct.pack("<fII", 0.0, fid, 0))
+ok &= check("seat aim: not your seat, not your vehicle, not a number or cut short: not passed on", not got(B, 50380))
+msg(A, 40380, struct.pack("<fII3f", 0.0, fid, 0, *aim))
+msg(A, 40380, struct.pack("<fII3f", 0.0, fid, 0, 0.2, -0.4, 0.0))
+ok &= check("seat aim: the pilot's aim goes to the others as the client reads it, at most every 1/30 s",
+            got(B, 50380) == [struct.pack("<II3f", fid, 0, *aim)] and not got(A, 50380))
+step(ls.VEHICLE_MOVE_GAP)
 ls.show_vehicle(server, pb, falcon)
 step()
 ok &= check("vehicle guns: the seat snapshot says which gun is in use",

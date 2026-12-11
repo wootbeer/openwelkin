@@ -5018,6 +5018,28 @@ def change_gun(server, peer, body):
         m.broadcast(19, 50325, struct.pack("<III", vid, seat, index))
 
 
+def seat_rotation(server, peer, body):
+    """Where a seat's gun points (the Falcon pilot's, a gunner's turret). Seat::Update sends (9,40380) when it has
+    turned enough, or after a second: u32 vehicle | u32 seat number | vec3 aim (the seat's +0xb4), after the f32
+    envelope. SyncSeatRotation (19,50380), the same 20 bytes, to the others (handler Game.dll 0x1028e7b0 ->
+    establishment vtable +0x9c, which takes the seat by its place in the seat list -> Seat::SyncSeatRotation, which
+    only sets the seat's aim). Only for the seat the player is in, with finite numbers in reason."""
+    if len(body) < 24:
+        return
+    vid, seat = struct.unpack_from("<II", body, 4)
+    aim = struct.unpack_from("<3f", body, 12)
+    if not all(math.isfinite(f) and abs(f) < VEHICLE_FAR for f in aim):
+        return
+    with GAME_LOCK:
+        m = getattr(peer, "match", None)
+        if not m or getattr(peer, "vehicle", None) != (vid, seat) or peer.player_dead or vid not in m.vehicles:
+            return
+        if m.now - getattr(peer, "seat_turn_at", -VEHICLE_MOVE_GAP) < VEHICLE_MOVE_GAP:
+            return
+        peer.seat_turn_at = m.now
+        m.broadcast(19, 50380, body[4:24], reliable=False, skip=peer)
+
+
 def change_seat(server, peer, body):
     """Establishment::RequestChangeSeat (9,40323): u32 vehicle | u32 seat number wanted, after the f32 envelope.
     The seat must be free and in the vehicle the player is in. ChangeSeat (19,50323) to everyone: u32 robot | u32
@@ -6100,6 +6122,8 @@ def on_game_message(server, peer, raw):
         change_seat(server, peer, body)
     elif key == (9, 40325):
         change_gun(server, peer, body)
+    elif key == (9, 40380):
+        seat_rotation(server, peer, body)
     elif key[0] == 9 and key[1] in VEHICLE_MOVES:
         vehicle_move(server, peer, key[1], body)
     elif key == (9, 40110):
