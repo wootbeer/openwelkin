@@ -393,6 +393,12 @@ reply layout, and answer with real data.
     model (AdapterActor estab +0x14c, Prefab at +0x464) has byte +0x134 set, which it had. Clearing both by hand
     still gave no motion, so something else holds it too. The 5 engine floats (+0x2b4: 7, 20, 5, 10, 10) are the
     flyweight's. Not known yet: what Prefab +0x134 is, and what else the aircraft step waits for.
+    2026-12-10: Actor +0x134 is the Actor property "IsInWater" (registered by name in Actor::Initialize,
+    Engine.dll 0x10053872, which sets it to 0; copied by Actor's copy and Clone; the adapter actor copies the
+    prefab's at 0x10184f8b). No code in Engine.dll or Game.dll writes it by its offset, so something sets it
+    through the property itself (by name). All vehicle .reb files store the same value. A fresh client on
+    Training Ground had it set again (IsInWater 1, +0xa8 0, the Falcon did not move with W, E or S), so flying
+    the Falcon works only some of the time; the training ground has water near the vehicle row.
   - Falcon again, real client 2026-12-08 (fresh client, new match): it flies. Prefab +0x134 was 0, so +0xa8 stayed
     on. W: about 65 units forward in 3 s; E + W climbs (82 -> 117), C comes down and lands (physics +0xb8 on), and
     E + W takes off again. So the earlier run's Prefab +0x134 came from that client's state (cause not known; that
@@ -405,7 +411,11 @@ reply layout, and answer with real data.
     the pilot dropped to the ground. 2026-12-10, offline (tools/test_match.py): when the driver gets out more than 3
     above where the vehicle would stand, it is put on the map's ground under it (data/maps .hmd, at the height above
     the ground it was first put at) and leveled with its heading kept; not over a building, rock or bridge (the
-    .walls in the way), nor on a map with no ground data. Not tried in the real client yet.
+    .walls in the way), nor on a map with no ground data. Real client 2026-12-10 (two clients): the Falcon would
+    not fly (IsInWater, above), so a test wrapper parked it 20 up, tilted, and then ran the same code: both
+    clients showed it come down to the ground level beside the Lancer (-47 -> -67), it stayed there 30 s, the
+    tester boarded it at its turned door, and getting out on the ground left it where it was (MW_DEBUG=1 logs
+    "left at ..., its ground height ...: stays").
   - Speed check for drivers, 2026-12-08 offline: a driver's moves and heartbeats may take the vehicle twice its
     flyweight's MaxVelocity a second (Cavy 22, Wolf 10, Lancer 20, Falcon 61; 100 if none), with 2 s of it banked;
     falling is free; MW_MOVE_CHECK=0 turns it off with the robots' check. A move past that is not passed on and
@@ -419,7 +429,8 @@ reply layout, and answer with real data.
     0.05 slack), or it is dropped: before, a driver's client could send a stretched or flattened one, passed on to
     everyone's physics as it was and sent again every 2 s by hold_parked once the driver got out
     (tools/test_match.py). Not tried in the real client: if a real heartbeat were not a rotation, the vehicle would
-    no longer be passed on (MW_DEBUG=1 logs "has no rotation: dropped").
+    no longer be passed on (MW_DEBUG=1 logs "has no rotation: dropped"). Real client 2026-12-10: every
+    heartbeat the Falcon sent (three boardings) passed; none was dropped.
   - Seat guns, 2026-12-08: the seat flyweights name only gun points, so the guns are paired by hand
     (loginserver.SEAT_WEAPONS, from data/flyweights/Vehicle/VehicleWeapon by the vehicle's id: Cavy and Wolf gunner,
     Lancer driver (Lancer_Gun) and gunner (MachineGun), Falcon pilot (gun and rockets)) and sent in the seat

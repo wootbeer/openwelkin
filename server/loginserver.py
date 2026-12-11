@@ -4961,6 +4961,8 @@ def settle_vehicle(m, v):
         return
     low = ground + max(v["home"][1] - home_ground, 0.0)
     if y <= low + SETTLE_ABOVE or (m.walls is not None and not m.walls.clear((x, y, z), (x, low, z))):
+        if DEBUG:
+            log(f"[game] vehicle {v['id']} left at {x:.1f} {y:.1f} {z:.1f}, its ground height {low:.1f}: stays")
         return
     v["pos"] = (x, low, z)
     v["rot"] = level(v.get("rot", UPRIGHT))
