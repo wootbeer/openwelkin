@@ -1009,6 +1009,16 @@ ok &= check("vehicles: not brought down when near the ground, with no ground dat
             and settled((hx, hy + 40.0, hz), walls=Blocked())["pos"] == (hx, hy + 40.0, hz))
 ok &= check("vehicles: a heading that can not be read levels to upright",
             ls.level((0.0, 1.0, 0.0) * 3) == ls.UPRIGHT and ls.level((float("nan"),) * 9) == ls.UPRIGHT)
+def test_row(terrain):
+    stub = types.SimpleNamespace(id=7, vehicles={}, bf={"spawn": (10.0, 83.0, -60.0)}, terrain=terrain)
+    ls.add_test_vehicle(stub)
+    return [v2["pos"] for v2 in stub.vehicles.values()]
+
+
+ok &= check("vehicles: the test row stands on the map's ground (Mars Front's spawn is a drop height above it)",
+            all(p[1] == 80.0 + ls.VEHICLE_ABOVE_GROUND for p in test_row(FlatGround(80.0)))
+            and all(p[1] == 83.0 + ls.VEHICLE_OFFSET[1] for p in test_row(None))
+            and all(p[1] == 83.0 + ls.VEHICLE_OFFSET[1] for p in test_row(types.SimpleNamespace(height=lambda x, z: None))))
 mv.terrain, mv.walls, keep = FlatGround(hy - 1.0), None, (mv.terrain, mv.walls)
 board(A, vid + 1)
 v["pos"] = (hx, hy + 40.0, hz)

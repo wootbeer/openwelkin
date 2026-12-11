@@ -4779,6 +4779,10 @@ def kill_weapon(peer):
 # vehicle put lower starts inside the ground and sinks out of sight (real client 2026-12-10).
 VEHICLE_OFFSET = (12.0, 2.0, 0.0)
 VEHICLE_SPACING = 14.0  # and the next ones, further along z
+# With the map's ground data each one stands this far above the ground under it instead (the .hmd reads 1 under where
+# robots stand; Training Ground's row at 1.3 to 3 above it held still). Mars Front's spawn point is a drop height 3
+# above the ground, so the row from it hung 5 up in the air (real client 2026-12-11).
+VEHICLE_ABOVE_GROUND = 2.0
 BOARD_REACH = 20.0  # how far from a vehicle a player may get in (its BoardLoc points are a few units out)
 UNBOARD_OFFSET = (-4.0, 3.0, 0.0)  # where a player is put on getting out, from the vehicle: dropped from above
 
@@ -4843,7 +4847,10 @@ def add_test_vehicle(m):
     """MW_TEST_VEHICLE: the test vehicles, parked in a row near the match's spawn point."""
     x, y, z = m.bf["spawn"]
     for k, name in enumerate(TEST_VEHICLE_NAMES or ["cavy"]):
-        new_vehicle(m, name, (x + VEHICLE_OFFSET[0], y + VEHICLE_OFFSET[1], z + VEHICLE_OFFSET[2] + VEHICLE_SPACING * k))
+        vx, vz = x + VEHICLE_OFFSET[0], z + VEHICLE_OFFSET[2] + VEHICLE_SPACING * k
+        ground = m.terrain.height(vx, vz) if m.terrain else None
+        vy = y + VEHICLE_OFFSET[1] if ground is None else ground + VEHICLE_ABOVE_GROUND
+        new_vehicle(m, name, (vx, vy, vz))
 
 
 def new_vehicle(m, name, pos):

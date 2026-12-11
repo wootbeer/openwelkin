@@ -397,8 +397,17 @@ reply layout, and answer with real data.
     Engine.dll 0x10053872, which sets it to 0; copied by Actor's copy and Clone; the adapter actor copies the
     prefab's at 0x10184f8b). No code in Engine.dll or Game.dll writes it by its offset, so something sets it
     through the property itself (by name). All vehicle .reb files store the same value. A fresh client on
-    Training Ground had it set again (IsInWater 1, +0xa8 0, the Falcon did not move with W, E or S), so flying
-    the Falcon works only some of the time; the training ground has water near the vehicle row.
+    Training Ground had it set again (IsInWater 1, +0xa8 0, the Falcon did not move with W, E or S).
+    Solved 2026-12-11 (real client, Frida): "Prefab" +0x464 is not the vehicle's model. Each frame the adapter
+    casts a ray (NxPhysics::RayCast, Game.dll 0x10184f46) from 1000 above the vehicle down to it and keeps the
+    map object it hits at +0x464, copying that object's IsInWater (and +0x1a5 / +0x1a6); nothing hit clears it.
+    All three test vehicles had the same object: Atrain01.reb's "ATrain01_heliu" (a river), a flat plane at
+    -48.5 over the whole map (x -404..1212, z -2560..2560), above Training Ground's floor (about -67), so
+    anything parked on that floor is "in water" (the game's own ray cast over a 140 x 120 grid around the
+    spawn hit it everywhere). Setting the plane's IsInWater and +0xa8 back by hand made it fly. The map data
+    can not be changed, so aircraft can not take off on Training Ground. Mars Front (B01) has no such plane
+    over its spawn (offline check of each battlefield's .reb): there all three vehicles read 0 and the Falcon
+    flew with no help (real client 2026-12-11). Test aircraft on Mars Front.
   - Falcon again, real client 2026-12-08 (fresh client, new match): it flies. Prefab +0x134 was 0, so +0xa8 stayed
     on. W: about 65 units forward in 3 s; E + W climbs (82 -> 117), C comes down and lands (physics +0xb8 on), and
     E + W takes off again. So the earlier run's Prefab +0x134 came from that client's state (cause not known; that
@@ -415,7 +424,15 @@ reply layout, and answer with real data.
     not fly (IsInWater, above), so a test wrapper parked it 20 up, tilted, and then ran the same code: both
     clients showed it come down to the ground level beside the Lancer (-47 -> -67), it stayed there 30 s, the
     tester boarded it at its turned door, and getting out on the ground left it where it was (MW_DEBUG=1 logs
-    "left at ..., its ground height ...: stays").
+    "left at ..., its ground height ...: stays"). Real client 2026-12-11, flying for real: on Training Ground
+    (IsInWater cleared by hand) out at 10.4, put on the ground at -45.7; on Mars Front out at 160.1, put at
+    82.0; both times the Falcon then stood on the ground beside the robot. G does not get out while the plane
+    is moving fast: wait a few seconds after letting go of the keys. While flying, the pilot's client also
+    sends (9,40380) (24 bytes, SyncSeatRotation's request), not handled yet.
+  - Test row height, 2026-12-11: Mars Front's spawn point is a drop height 3 above the ground, so the row (spawn
+    + 2) hung 5 up in the air. Now each test vehicle stands 2 above the map's ground under it (the .hmd reads 1
+    under where robots stand), and only without ground data at the spawn's height + 2. Real client: the Wolf,
+    Lancer and Falcon stood on the ground on Mars Front.
   - Speed check for drivers, 2026-12-08 offline: a driver's moves and heartbeats may take the vehicle twice its
     flyweight's MaxVelocity a second (Cavy 22, Wolf 10, Lancer 20, Falcon 61; 100 if none), with 2 s of it banked;
     falling is free; MW_MOVE_CHECK=0 turns it off with the robots' check. A move past that is not passed on and
