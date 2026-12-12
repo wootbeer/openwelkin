@@ -433,7 +433,10 @@ reply layout, and answer with real data.
     turned enough or after a second; SyncSeatRotation (19,50380) takes the same 20 bytes (handler 0x1028e7b0 ->
     establishment vtable +0x9c, seat by its place in the list -> Seat::SyncSeatRotation, which only sets the
     seat's aim). The server passes it on to the others only for the seat the player is in, finite, at most every
-    1/30 s. Not yet seen in game: whether another player's turret or Falcon gun then turns with it.
+    1/30 s. Real client 2026-12-11, two players on Training Ground, the Falcon flown with its river flag cleared
+    by hand: the pilot's client sends 40380 once a second in flight (none while parked), aim always 0,0,0 (the
+    Falcon's gun is fixed); the other client's 50380 handler and Seat::SyncSeatRotation ran about once a second
+    with it, and the pilot got none back. A turret seat (Wolf, Lancer gunner) with a real aim is still to try.
   - Test row height, 2026-12-11: Mars Front's spawn point is a drop height 3 above the ground, so the row (spawn
     + 2) hung 5 up in the air. Now each test vehicle stands 2 above the map's ground under it (the .hmd reads 1
     under where robots stand), and only without ground data at the spawn's height + 2. Real client: the Wolf,
