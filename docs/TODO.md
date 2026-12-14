@@ -436,7 +436,9 @@ reply layout, and answer with real data.
     1/30 s. Real client 2026-12-11, two players on Training Ground, the Falcon flown with its river flag cleared
     by hand: the pilot's client sends 40380 once a second in flight (none while parked), aim always 0,0,0 (the
     Falcon's gun is fixed); the other client's 50380 handler and Seat::SyncSeatRotation ran about once a second
-    with it, and the pilot got none back. A turret seat (Wolf, Lancer gunner) with a real aim is still to try.
+    with it, and the pilot got none back. Turret seat, real client 2026-12-14: tester in the Lancer's seat 1 (the
+    gun), turned: its seat aim went from 0.013,0,0 to -0.190,0.835,0, and the other client's copy of that seat
+    then held -0.187,0.835,0 both as the synced aim (+0x150) and as its own aim (+0xb4): the turret follows.
   - Test row height, 2026-12-11: Mars Front's spawn point is a drop height 3 above the ground, so the row (spawn
     + 2) hung 5 up in the air. Now each test vehicle stands 2 above the map's ground under it (the .hmd reads 1
     under where robots stand), and only without ground data at the spawn's height + 2. Real client: the Wolf,
