@@ -4865,6 +4865,7 @@ def new_vehicle(m, name, pos):
     hp = VEHICLE_ARMOR.get(fw, VEHICLE_HP)
     m.vehicles[vid] = v = {"id": vid, "name": name, "kind": kind, "fw": fw, "seat_fws": seat_fws,
                            "seats": [None] * len(seat_fws), "guns": guns, "gun_in_hand": [0] * len(seat_fws),
+                           "aims": [(0.0, 0.0, 0.0)] * len(seat_fws),
                            "pos": pos, "home": pos, "max_hp": hp, "hp": hp, "dead": False}
     return v
 
@@ -4892,7 +4893,7 @@ def show_vehicle(server, peer, v):
             guns.append((gun, wid, snapshots.weapon(estab_id=v["id"], pos=v["pos"], ammo=ammo,
                                                     timing=(interval,) + WEAPON_TIMING[1:])))
         seats.append((fw, v["id"] + 1 + i, snapshots.seat(i, occupant.player_rid if occupant else -1, guns,
-                                                          v["gun_in_hand"][i])))
+                                                          v["gun_in_hand"][i], v["aims"][i])))
     send_game_event(server, peer, 19, 50001, struct.pack("<III", 0, v["fw"], v["id"])
                     + snapshots.vehicle(v["kind"], seats, pos=v["pos"], power=VEHICLE_POWER.get(v["fw"]),
                                         hp=v["max_hp"], cur=v["hp"], state=3 if v["dead"] else 1) + b"\x00")
@@ -5023,7 +5024,8 @@ def seat_rotation(server, peer, body):
     turned enough, or after a second: u32 vehicle | u32 seat number | vec3 aim (the seat's +0xb4), after the f32
     envelope. SyncSeatRotation (19,50380), the same 20 bytes, to the others (handler Game.dll 0x1028e7b0 ->
     establishment vtable +0x9c, which takes the seat by its place in the seat list -> Seat::SyncSeatRotation, which
-    only sets the seat's aim). Only for the seat the player is in, with finite numbers in reason."""
+    only sets the seat's aim). Only for the seat the player is in, with finite numbers in reason. The last one is
+    kept for the seat snapshot (show_vehicle), so a player who sees the vehicle later has the gun where it is."""
     if len(body) < 24:
         return
     vid, seat = struct.unpack_from("<II", body, 4)
@@ -5037,6 +5039,7 @@ def seat_rotation(server, peer, body):
         if m.now - getattr(peer, "seat_turn_at", -VEHICLE_MOVE_GAP) < VEHICLE_MOVE_GAP:
             return
         peer.seat_turn_at = m.now
+        m.vehicles[vid]["aims"][seat] = aim
         m.broadcast(19, 50380, body[4:24], reliable=False, skip=peer)
 
 

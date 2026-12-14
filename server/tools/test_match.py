@@ -1210,6 +1210,11 @@ msg(A, 40380, struct.pack("<fII3f", 0.0, fid, 0, 0.2, -0.4, 0.0))
 ok &= check("seat aim: the pilot's aim goes to the others as the client reads it, at most every 1/30 s",
             got(B, 50380) == [struct.pack("<II3f", fid, 0, *aim)] and not got(A, 50380))
 step(ls.VEHICLE_MOVE_GAP)
+sent.clear()
+ls.show_vehicle(server, pb, falcon)
+step()
+ok &= check("seat aim: kept, and sent in the seat snapshot to a player who sees the vehicle later",
+            struct.pack("<3f", *falcon["aims"][0]) == struct.pack("<3f", *aim) and any(struct.pack("<i3f", pa.player_rid, *aim) in b for b in got(B, 50001)))
 ls.show_vehicle(server, pb, falcon)
 step()
 ok &= check("vehicle guns: the seat snapshot says which gun is in use",

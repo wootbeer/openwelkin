@@ -121,15 +121,16 @@ def establishment(functions, pos=(0.0, 0.0, 0.0), rot=IDENTITY, nation=0, hp=250
     return out + b"\x00\x00"
 
 
-def seat(index, occupant=-1, weapons=(), in_hand=0):
+def seat(index, occupant=-1, weapons=(), in_hand=0, aim=(0.0, 0.0, 0.0)):
     """Seat::WriteSnapshot (0x102ac970), one seat of a vehicle (flyweight class FSeat, e.g. C_Logic_Cavy_DriverSeat
     4001101): i32 robot in it (+0x4c, -1 = empty: Seat::RequestBoard only asks for an empty seat) | 3 x f32 (+0x150)
     | u32 n weapons, n x (u32 fw | u32 id | weapon snapshot) | u32 gun in use (+0x14) | i32 skill fw (-1 = none)
     [u32 id | skill snapshot] | i32 linked establishment (+0x184, -1 = none) | u32 its seat (+0x188).
     index: the seat's place in the vehicle's list (the vehicle's SeatPoint order: driver first).
     weapons: the seat's guns, (flyweight id, object id, weapon snapshot) each.
-    in_hand: which of them is in use (+0x14; Seat::SetRobotController shows that one's HUD)."""
-    out = struct.pack("<i3fI", occupant, 0.0, 0.0, 0.0, len(weapons))
+    in_hand: which of them is in use (+0x14; Seat::SetRobotController shows that one's HUD).
+    aim: where the seat's gun points, the same 3 floats (and the same place, +0x150) as SyncSeatRotation (19,50380)."""
+    out = struct.pack("<i3fI", occupant, *aim, len(weapons))
     for fw, oid, snap in weapons:
         out += struct.pack("<II", fw, oid) + snap
     return out + struct.pack("<IiiI", in_hand, -1, -1, index)

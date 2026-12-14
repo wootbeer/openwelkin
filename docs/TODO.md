@@ -439,6 +439,10 @@ reply layout, and answer with real data.
     with it, and the pilot got none back. Turret seat, real client 2026-12-14: tester in the Lancer's seat 1 (the
     gun), turned: its seat aim went from 0.013,0,0 to -0.190,0.835,0, and the other client's copy of that seat
     then held -0.187,0.835,0 both as the synced aim (+0x150) and as its own aim (+0xb4): the turret follows.
+    2026-12-14, offline: the seat snapshot's 3 x f32 after the rider are that same synced aim (the client's
+    reader, 0x102ac970, stores them at +0x150, as SyncSeatRotation does). The server now keeps each seat's last
+    aim and sends it there, so a player who sees the vehicle later (joins, comes in range) has the gun where it
+    is; it was always 0,0,0 before (tools/test_match.py). Not tried in the real client.
   - Test row height, 2026-12-11: Mars Front's spawn point is a drop height 3 above the ground, so the row (spawn
     + 2) hung 5 up in the air. Now each test vehicle stands 2 above the map's ground under it (the .hmd reads 1
     under where robots stand), and only without ground data at the spawn's height + 2. Real client: the Wolf,
