@@ -442,7 +442,12 @@ reply layout, and answer with real data.
     2026-12-14, offline: the seat snapshot's 3 x f32 after the rider are that same synced aim (the client's
     reader, 0x102ac970, stores them at +0x150, as SyncSeatRotation does). The server now keeps each seat's last
     aim and sends it there, so a player who sees the vehicle later (joins, comes in range) has the gun where it
-    is; it was always 0,0,0 before (tools/test_match.py). Not tried in the real client.
+    is; it was always 0,0,0 before (tools/test_match.py). Real client 2026-12-16 (Lancer): tester turned the gun
+    seat to -0.248,1,0 and got out; then a second player joined. Its copy of the empty seat had the synced aim
+    -0.246,1,0 from the snapshot alone (no 40380 was sent after it joined), but its own aim (+0xb4) stayed 0 for
+    as long as the seat was empty: an empty seat does not turn toward the synced aim (Seat::Update follows it
+    only with someone in it). So the kept aim is a starting point for when someone sits in it; an empty turret
+    still shows straight ahead to a late joiner (not looked at on screen), and the server has nothing else to send.
   - Test row height, 2026-12-11: Mars Front's spawn point is a drop height 3 above the ground, so the row (spawn
     + 2) hung 5 up in the air. Now each test vehicle stands 2 above the map's ground under it (the .hmd reads 1
     under where robots stand), and only without ground data at the spawn's height + 2. Real client: the Wolf,
