@@ -144,9 +144,11 @@ async def application(gate, cid):
     if not U32.unpack_from(r.body)[0]:
         return None
     did = U32.unpack_from(r.body, 4)[0]
-    off = 12
-    for _ in range(6):
+    _, off = ls.read_wstr(r.body, 12)
+    off += 4  # a u32 the client skips (MyJoinTeamApplyObserver)
+    for _ in range(5):
         _, off = ls.read_wstr(r.body, off)
+    check("application row ends with state and one byte", len(r.body) == off + 2)
     return did, r.body[off]
 
 
@@ -225,10 +227,14 @@ async def scenario():
     check("others can not list the applications", (await ben.request(15, 15013, struct.pack("<III", did, 0, 9))).result
           == ls.ERR_NOT_YOUR_DIVISION)
     check("an applicant can not take itself in",
-          (await act(ben, 15015, struct.pack("<IIIB", ben_id, did, ben_id, 1))).result == ls.ERR_NOT_LEADER)
+          (await act(ben, 15015, struct.pack("<IIIB", ben_id, ben_id, 1, 0))).result == ls.ERR_NOT_LEADER)
+
+    check("an answer that is neither 1 (agree) nor 2 (refuse) is refused",
+          (await act(amy, 15015, struct.pack("<IIIB", amy_id, ben_id, 0, 0))).result == ls.ERR_PROTOCOL)
+    check("so the application still waits", (await application(ben, ben_id))[1] == 0)
 
     # --- agree: the applicant joins at once and is told ---
-    r = await act(amy, 15015, struct.pack("<IIIB", amy_id, did, ben_id, 1))
+    r = await act(amy, 15015, struct.pack("<IIIB", amy_id, ben_id, 1, 0))
     check("the leader agrees", r.result == 0, r.result)
     check("the applicant hears it joined", await pushed(ben) == did)
     check("the new member is in it at the next login", await division_of(ben, ben_id) == did)
@@ -260,7 +266,7 @@ async def scenario():
 
     # --- refuse ---
     await act(cara, 15011, struct.pack("<IIB", cara_id, did, 0))
-    check("the leader refuses", (await act(amy, 15015, struct.pack("<IIIB", amy_id, did, cara_id, 0))).result == 0)
+    check("the leader refuses", (await act(amy, 15015, struct.pack("<IIIB", amy_id, cara_id, 2, 0))).result == 0)
     check("the refused applicant sees it", await application(cara, cara_id) == (did, 2))
     check("a refused applicant does not join", await division_of(cara, cara_id) == 0)
     check("a refused applicant can not confirm", (await act(cara, 15016, struct.pack("<II", cara_id, 0))).result
@@ -275,7 +281,7 @@ async def scenario():
     check("you can not read another division's members",
           (await amy.request(13, 13031, struct.pack("<III", other, 0, 9))).result == ls.ERR_NOT_YOUR_DIVISION)
     check("you can not answer for another division",
-          (await act(cara, 15015, struct.pack("<IIIB", cara_id, did, ben_id, 0))).result == ls.ERR_NO_APPLICATION)
+          (await act(cara, 15015, struct.pack("<IIIB", cara_id, ben_id, 2, 0))).result == ls.ERR_NO_APPLICATION)
 
     # --- kick, leave ---
     check("a member can not kick", (await act(ben, 15076, struct.pack("<III", ben_id, did, amy_id))).result
@@ -288,7 +294,7 @@ async def scenario():
     check("leaving with no division is refused", (await act(ben, 15018, U32.pack(ben_id))).result
           == ls.ERR_NOT_YOUR_DIVISION)
     await act(ben, 15011, struct.pack("<IIB", ben_id, did, 0))
-    await act(amy, 15015, struct.pack("<IIIB", amy_id, did, ben_id, 1))
+    await act(amy, 15015, struct.pack("<IIIB", amy_id, ben_id, 1, 0))
     await pushed(ben)
     check("a member leaves", (await act(ben, 15018, U32.pack(ben_id))).result == 0
           and await division_of(ben, ben_id) == 0)

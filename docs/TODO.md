@@ -132,11 +132,22 @@ reply layout, and answer with real data.
       Real client 2026-11-17: make (the English client wants 6-16 and a short name of exactly 4, and says "Need to pay
       100 Crystals"), the division window with info, member list and "1/30", dismiss, and a restart all work. The
       client does not ask for its balance after making one, so the shown balance is 100 too high until the next
-      refresh. Not tried: applying and agreeing with a second client
+      refresh. Real client 2026-12-17, two clients: Bravo (Private) applied from the Join Division list and the leader's
+      Application list showed it. Two layouts were wrong and are fixed: Approve / Reject (CWaitingJoinControl, sender
+      0x106aab90) send (15,15015) u32 leader | u32 applicant | u32 1 agree, 2 refuse | str (empty), and the server had
+      read byte 12 (the empty string) as the answer, so every Approve was a refusal ("Your application to join has
+      been refused"); and the 15012 row has a u32 after the division name that the client skips
+      (MyJoinTeamApplyObserver 0x103b9b60), so the state was read from the wrong place. After the fix Approve made
+      Bravo a member, and its Division window then showed IronOwls with both members, "2/30". A Recruit (rank 0)
+      has no Division button at all. Bravo's open window does not change when the leader approves (TeamChange is
+      sent); it shows the division once opened again. Clicks with the real mouse stopped reaching the leader's
+      client during this test (no events at all, even the close button); window-message clicks (wclick) worked
 - [x] Division tag before nameplate names in battle, 2026-11-17, offline: the gate sends the division id with the
       character to the game server, base info (19,30040) carries it (-1 = none) and ranking rows too (0 = none); the
-      client asks the gate (15,15023) for the short name. A change during a battle shows from the next one. Not tried
-      in game (tools/test_match.py checks the bytes)
+      client asks the gate (15,15023) for the short name. A change during a battle shows from the next one
+      (tools/test_match.py checks the bytes). Real client 2026-12-17: Bravo saw "[IOWL]tester" in blue over the
+      leader's robot on Training Ground. The other way was not seen: the leader's client never drew Bravo after
+      several admin gotos (not known why; the base info for Bravo carried division id 1)
 - [x] Division invites, 2026-11-17, offline: the leader invites (15079), the player is asked at once (push 15085) or
       sees them in its list (15080), answers (15083), and the leader hears the answer (push 15086). Kept in memory for
       a day, at most 20 per player. tools/test_divisions.py. Real client 2026-11-18, two clients: the friend list's
@@ -822,8 +833,9 @@ reply layout, and answer with real data.
       GS_Character_Delete_Character (19,30002, u32 char id). In game: 7 fake players left a real client's match, the
       client's robot list dropped them and it did not crash. If it ever does, set REMOVE_LEFT_PLAYERS = False
 - [x] Watch a robot vanish on screen. Real client 2026-11-13: a scripted player (Bot0) stood in view; it left at
-      22:11:12 and was gone from the screen 2 s later, and from the client's robot list. Leaving with a real second
-      client is still not tried (a second client beside the first never connected)
+      22:11:12 and was gone from the screen 2 s later, and from the client's robot list. Real second client
+      2026-12-17: the leader's client was closed in a match; the server logged it left at once, and on Bravo's
+      screen "[IOWL]tester" was gone 2 s later and stayed gone; Bravo's client kept running
 - [x] Time played is saved when a player leaves
 
 ## Split servers (2026-10-30, real client 2026-10-31)

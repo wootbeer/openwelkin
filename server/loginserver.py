@@ -2856,11 +2856,13 @@ class Session:
     #     | u32 leader id | str leader name | u32 members | u32 limit | u32 record)
     #   (15,15011) apply: u32 character | u32 division | u8 -> u32 division | str name
     #   (15,15012) my application: u32 character -> u32 n | n x (u32 division | u32 character | str division name
-    #     | 5 x str | u8 state | u8). State 0 waiting, 1 taken (the client then sends 15016), 2 refused (it sends 15014)
+    #     | u32 (skipped) | 5 x str | u8 state | u8) (MyJoinTeamApplyObserver 0x103b9b60). State 0 waiting, 1 taken
+    #     (the client then sends 15016), 2 refused (it sends 15014)
     #   (15,15013) applications to my division: u32 division | u32 first | u32 count -> u32 total | u32 n | n x
     #     (u32 character | u32 division | str name | str | str applied | u8 rank level)
     #   (15,15014) withdraw / (15,15016) confirm: u32 character | u32 -> empty / u32 division id
-    #   (15,15015) answer: u32 character | u32 | u32 | u8 1 agree, 0 refuse -> empty
+    #   (15,15015) answer: u32 character | u32 applicant | u32 1 agree, 2 refuse | str (empty) -> empty (the Approve /
+    #     Reject buttons of the application list, CWaitingJoinControl; sender 0x106aab90)
     #   (15,15018) leave: u32 character -> empty (the client sets its division to 0 itself)
     #   (15,15005) dismiss: u32 character | u32 division -> empty; (15,15076) kick: u32 | u32 | u32 member -> empty
     #   (15,15062) online / (15,15066) waiting applications: u32 division -> u32 count
@@ -3030,7 +3032,8 @@ class Session:
         if not row:
             return self.reply(msg, struct.pack("<I", 0))
         state = {D_APPLIED: 0, D_ACCEPTED: 1, D_REFUSED: 2}[row[1]]
-        self.reply(msg, struct.pack("<III", 1, row[0], me) + wstr(DIVISIONS.get(row[0])["name"]) + wstr("") * 5
+        self.reply(msg, struct.pack("<III", 1, row[0], me) + wstr(DIVISIONS.get(row[0])["name"]) + struct.pack("<I", 0)
+                   + wstr("") * 5
                    + struct.pack("<BB", state, 0))
 
     def on_division_applicants(self, msg):
@@ -3061,12 +3064,10 @@ class Session:
         ids = self.u32s(msg, 3)
         if me is None:
             return
-        if not ids or len(msg.body) < 13:
+        if not ids or ids[2] not in (1, 2):
             return self.reply(msg, result=ERR_PROTOCOL)
-        agree = msg.body[12] == 1
+        applicant, agree = ids[1], ids[2] == 1
         did = DIVISIONS.of(me)
-        # which of the two ids is the applicant: the one with an application to my division
-        applicant = next((i for i in ids[1:] if (DIVISIONS.application(i) or [None])[0] == did), ids[2])
         error = DIVISIONS.answer(me, applicant, agree, time.time())
         if error:
             return self.reply(msg, result=error)
