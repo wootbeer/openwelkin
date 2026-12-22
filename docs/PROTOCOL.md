@@ -1039,7 +1039,7 @@ Request: `u32 character id`, sent by the hall's Division button when you have no
 u32 total | u32 n | n x ( u32 character id | u32 division id | str name | str | str applied | u8 rank level )
 ```
 
-Request: `u32 division id | u32 first | u32 count`. Applications waiting for the leader. Answer with (15,15015) `u32 character id | u32 | u32 applicant | u8 1 agree, 0 refuse`, empty reply. (15,15066) `u32 division id` asks how many wait (reply `u32`, "Wait to join").
+Request: `u32 division id | u32 first | u32 count`. Applications waiting for the leader. Answer with (15,15015) `u32 character id | u32 applicant | u32 1 agree, 2 refuse | str (empty)`, empty reply. (15,15066) `u32 division id` asks how many wait (reply `u32`, "Wait to join").
 
 <a name="m-15-15018"></a>
 #### Quit division `(15,15018)`
@@ -1238,7 +1238,7 @@ Read from Game.dll (0x103541c0), not sent by the emulator. Sets or clears a bit 
 vec3 position
 ```
 
-Read from Game.dll (0x10354260). Puts the local character's own robot at that position, on the ground: real client 2026-11-12, a goto 120 units up landed on the ground at once. The emulator sends it for the admin command `goto <account> <x> <y> <z>` and moves the robot on the other clients too.
+Read from Game.dll (0x10354260). Puts the local character's own robot at that position, on the ground: real client 2026-11-12, a goto 120 units up landed on the ground at once. At the very height of the ground a robot can fall through it (real client 2026-12-17), so the emulator sends a place a little higher. It uses this for the admin command `goto <account> <x> <y> <z>` and moves the robot on the other clients too.
 
 <a name="char-msgs"></a>
 

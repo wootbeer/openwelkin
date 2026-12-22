@@ -726,7 +726,8 @@ wait(pa, 1)
 ok &= check("speed check: a second later another 16 passes", a_moves_to((10.0, 0.0, 16.0)))
 before = len(got(B, 50100))
 ok &= check("speed check: a jump of 200 is refused", not a_moves_to((210.0, 0.0, 16.0)) and pa.pos == (10.0, 0.0, 16.0))
-ok &= check("speed check: the player is put back", got(A, 33000) == [struct.pack("<3f", 10.0, 0.0, 16.0)])
+ok &= check("speed check: the player is put back", got(A, 33000) == [struct.pack("<3f", 10.0, ls.PUT_LIFT, 16.0)]
+            and pa.pos == (10.0, 0.0, 16.0))
 ok &= check("speed check: the others never see the jump",
             not any(struct.unpack_from("<f", x, 8)[0] == 210.0 for x in got(B, 50100)[before:]))
 ok &= check("speed check: GC_Robot_Action is checked too", not a_moves_to((10.0, 0.0, 300.0), typ=40100))
@@ -749,11 +750,25 @@ ls.GAME_SERVER = server
 sent.clear()
 moved = ls.teleport("acctA", (5.0, 6.0, 7.0))
 step(0.1)
-ok &= check("goto moves a player in battle", moved and pa.pos == (5.0, 6.0, 7.0)
-            and got(A, 33000) == [struct.pack("<3f", 5.0, 6.0, 7.0)])
+spot = ls.put_height(pa.match, (5.0, 6.0, 7.0))
+ok &= check("goto moves a player in battle", moved and pa.pos == spot and got(A, 33000) == [struct.pack("<3f", *spot)])
 ok &= check("the others see it move", any(struct.unpack_from("<I3f", b, 0)[0] == pa.player_rid
-                                          and struct.unpack_from("<3f", b, 8) == (5.0, 6.0, 7.0) for b in got(B, 50100)))
+                                          and struct.unpack_from("<3f", b, 8) == spot for b in got(B, 50100)))
 ok &= check("goto someone not in battle", not ls.teleport("nobody", (0.0, 0.0, 0.0)))
+
+# where the server puts a robot: never at the very height of the ground, it could fall through it
+class Hill:
+    height = staticmethod(lambda x, z: None if x > 100 else 20.0)
+
+
+def put_y(y, x=0.0, hill=Hill):
+    return ls.put_height(types.SimpleNamespace(terrain=hill), (x, y, 0.0))[1]
+
+
+ok &= check("put: on or just under the ground comes out above it", (put_y(20.0), put_y(21.0), put_y(15.0)) == (22.0, 22.0, 22.0))
+ok &= check("put: higher up is only lifted a little", put_y(50.0) == 51.0)
+ok &= check("put: a tunnel far under the ground stays one", put_y(5.0) == 6.0)
+ok &= check("put: off the map or without ground data", put_y(5.0, x=200.0) == 6.0 and put_y(5.0, hill=None) == 6.0)
 
 # the client's own GM /moveto <character>: (9,11000) u32 11 | str name
 sent.clear()
@@ -762,7 +777,7 @@ msg(A, 11000, moveto)
 ok &= check("/moveto: refused without a GM level", pa.gm_level == 0 and not got(A, 33000))
 pa.gm_level = ls.GM_LEVEL["gm"]  # what a GM's battle ticket gives
 msg(A, 11000, moveto)
-there = (pb.pos[0] + ls.SLOT_OFFSET, pb.pos[1], pb.pos[2])
+there = ls.put_height(pa.match, (pb.pos[0] + ls.SLOT_OFFSET, pb.pos[1], pb.pos[2]))
 ok &= check("/moveto: a GM goes next to the player", got(A, 33000) == [struct.pack("<3f", *there)] and pa.pos == there)
 sent.clear()
 msg(A, 11000, struct.pack("<I", 11) + ls.wstr("Nobody"))

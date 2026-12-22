@@ -3350,8 +3350,8 @@ def leave_game(account, reason):
     leave_game_local(account, reason)
 
 
-def teleport_local(account, pos):
-    """Move the account's robot in battle to pos: GS_GMSetLocation (19,33000), vec3 (Game.dll 0x10354260), sets the
+def teleport_local(account, spot):
+    """Move the account's robot in battle to spot: GS_GMSetLocation (19,33000), vec3 (Game.dll 0x10354260), sets the
     local character's own robot there; the others see it move. True if the player was in a battle here."""
     if GAME_SERVER is None:
         return False
@@ -3360,6 +3360,7 @@ def teleport_local(account, pos):
         for peer in list(GAME_SERVER.peers.values()):
             m = getattr(peer, "match", None)
             if m and peer.player_rid and STORE.account_of(getattr(peer, "cid", None)) == account:
+                pos = put_height(m, spot)
                 send_game_event(GAME_SERVER, peer, 19, 33000, struct.pack("<3f", *pos))
                 peer.pos = pos
                 placed(peer)
@@ -5814,6 +5815,21 @@ def award_kill(server, peer, victim_text="a target robot", player=False):
         STORE.add_stats(members[0].cid, command=1)
 
 
+PUT_LIFT, PUT_OVER_GROUND, PUT_UNDER = 1.0, 2.0, 10.0
+
+
+def put_height(m, pos):
+    """Where to send a robot that should stand at pos (GS_GMSetLocation): a little higher, the client sets it down on
+    the ground itself. At the very height of the ground it probably starts just inside it: two of five gotos
+    on Training Ground fell out of the map (real client 2026-12-17). The map's ground height reads up to about 1 low, so
+    at least PUT_OVER_GROUND above that; a place more than PUT_UNDER below it is taken as a tunnel and only lifted."""
+    x, y, z = pos
+    ground = m.terrain.height(x, z) if m.terrain else None
+    if ground is not None and y > ground - PUT_UNDER:
+        return (x, max(y + PUT_LIFT, ground + PUT_OVER_GROUND), z)
+    return (x, y + PUT_LIFT, z)
+
+
 def placed(peer):
     """The server just put the player's robot at peer.pos: the speed check starts again from there."""
     peer.placed_at = peer.move_at = time.time()
@@ -5838,7 +5854,8 @@ def move_allowed(server, peer, pos):
     peer.bad_moves = getattr(peer, "bad_moves", 0) + 1
     if now - getattr(peer, "snapped_at", 0.0) >= SNAP_EVERY:
         peer.snapped_at = now
-        send_game_event(server, peer, 19, 33000, struct.pack("<3f", *peer.pos))
+        x, y, z = peer.pos  # only lifted (see put_height): the player stood there, perhaps in a tunnel
+        send_game_event(server, peer, 19, 33000, struct.pack("<3f", x, y + PUT_LIFT, z))
         log(f"[game] {getattr(peer, 'name', '?')} moved {dist:.1f} with {budget:.1f} allowed: put back "
             f"({peer.bad_moves} so far)")
     return False
@@ -6526,7 +6543,7 @@ def gm_game_command(server, peer, body):
             other = next((p for p in (m.peers if m else []) if p.name.lower() == name.lower() and p is not peer), None)
             if other is None or not getattr(peer, "player_rid", 0):
                 return log(f"[gm] {who} /moveto {name[:32]!r}: not in this match")
-            pos = (other.pos[0] + SLOT_OFFSET, other.pos[1], other.pos[2])
+            pos = put_height(m, (other.pos[0] + SLOT_OFFSET, other.pos[1], other.pos[2]))
             send_game_event(server, peer, 19, 33000, struct.pack("<3f", *pos))
             peer.pos = pos
             placed(peer)

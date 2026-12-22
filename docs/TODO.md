@@ -141,13 +141,18 @@ reply layout, and answer with real data.
       Bravo a member, and its Division window then showed IronOwls with both members, "2/30". A Recruit (rank 0)
       has no Division button at all. Bravo's open window does not change when the leader approves (TeamChange is
       sent); it shows the division once opened again. Clicks with the real mouse stopped reaching the leader's
-      client during this test (no events at all, even the close button); window-message clicks (wclick) worked
+      client during this test (no events at all, even the close button); window-message clicks (wclick) worked.
+      2026-12-22, offline: the client's senders of the other division requests (15003..15096 except 15023 and 15093, 13015, 13017,
+      13031) and its readers of 15080, 15014, 15016 and 15076 agree with the server; kick's third u32 is the member
 - [x] Division tag before nameplate names in battle, 2026-11-17, offline: the gate sends the division id with the
       character to the game server, base info (19,30040) carries it (-1 = none) and ranking rows too (0 = none); the
       client asks the gate (15,15023) for the short name. A change during a battle shows from the next one
       (tools/test_match.py checks the bytes). Real client 2026-12-17: Bravo saw "[IOWL]tester" in blue over the
-      leader's robot on Training Ground. The other way was not seen: the leader's client never drew Bravo after
-      several admin gotos (not known why; the base info for Bravo carried division id 1)
+      leader's robot on Training Ground. The other way was not seen: Bravo was never in the leader's view. 2026-12-22,
+      from that run's log: two of the five admin gotos dropped Bravo through the ground, at the other three it
+      was 50 degrees or more to the side of where the leader looked. A robot put at the very height of the ground
+      probably starts inside it, so goto and the GM's /moveto now put it at least 1 higher and 2 above the map's
+      ground (put_height), and the speed check's "put back" 1 higher (tools/test_match.py). Not tried in game since
 - [x] Division invites, 2026-11-17, offline: the leader invites (15079), the player is asked at once (push 15085) or
       sees them in its list (15080), answers (15083), and the leader hears the answer (push 15086). Kept in memory for
       a day, at most 20 per player. tools/test_divisions.py. Real client 2026-11-18, two clients: the friend list's
