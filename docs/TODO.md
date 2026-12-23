@@ -641,6 +641,12 @@ reply layout, and answer with real data.
 - [x] MW_PUBLIC_IP sets the gate/game address sent to clients (was hardcoded 127.0.0.1)
 - [x] server/README.md for people running the server
 
+- [x] A robot that falls out of the map, 2026-12-22, offline: one that gets under the ground fell to about y -249 and
+      stayed there until an admin moved it. Now one that dropped 20 within 1.5 s, is 10 or more under the map's ground
+      and has no solid model below it (so not in a tunnel) is put back on the ground right above; if it falls again
+      within 15 s, on its spawn point (fell_out; tools/test_match.py, with the heights of the real fall of 2026-12-17).
+      Not in a vehicle, and only with map data (setup_data.py). Not tried in game
+
 ## Multiplayer (2026-10-21)
 - [x] Battle ticket: QS_ApplyEnter reply's last u32 comes back as the first u32 of the FDP connect stream -> random single-use tickets map game connections to characters
 - [x] Shared match per battlefield: players see each other (spawn, nameplate, health bar), shots relayed, PvP damage/kill feed/K/D/honor; verified with two clients

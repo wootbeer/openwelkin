@@ -5836,8 +5836,48 @@ def placed(peer):
     peer.move_budget = MOVE_BURST
 
 
+FALL_UNDER, FALL_DROP, FALL_AGAIN = 10.0, 20.0, 15.0
+
+
+def out_of_map(m, pos):
+    """Is pos well under the map's ground with no solid model (a tunnel's floor, a cellar) below it to stand on?"""
+    x, y, z = pos
+    ground = m.terrain.height(x, z) if m.terrain and m.walls else None
+    return ground is not None and y < ground - FALL_UNDER and m.walls.clear((x, y + 6.0, z), (x, y - 1000.0, z))
+
+
+def fell_out(server, peer, pos):
+    """A robot that gets under the ground falls to about y -249 and stays there (real client 2026-12-17). One that
+    dropped FALL_DROP within TRAIL_SECONDS and is out_of_map is put back on the ground right above, or, when that
+    happens again within FALL_AGAIN seconds, on its spawn point. True if this report must not be used."""
+    m, now = getattr(peer, "match", None), time.time()
+    if m is None or m.over or peer.player_dead or not all(abs(v) < GOTO_LIMIT for v in pos):
+        return False
+    top = max((p[1] for _, p in m.trails.get(peer.player_rid, ())), default=pos[1])
+    rescued = now - getattr(peer, "rescued_at", -1e9)
+    if (rescued >= MOVE_GRACE and top - pos[1] < FALL_DROP) or getattr(peer, "vehicle", None) or not out_of_map(m, pos):
+        return False
+    if rescued < MOVE_GRACE:
+        return True  # sent before the client heard it was put back
+    with GAME_LOCK:
+        ground = m.terrain.height(pos[0], pos[2])
+        spot = (spawn_point(m, peer.slot, nation_of(peer.cid)) if rescued < FALL_AGAIN
+                else put_height(m, (pos[0], ground, pos[2])))
+        peer.rescued_at, peer.pos = now, spot
+        send_game_event(server, peer, 19, 33000, struct.pack("<3f", *spot))
+        placed(peer)
+        m.trails.pop(peer.player_rid, None)
+        m.move(peer.player_rid, struct.pack("<II3f3f", peer.player_rid, 0, *spot, *peer.facing), spot,
+               peer.fire_range, skip=peer)
+    log(f"[game] {peer.name} fell out of the map at {pos[0]:.1f} {pos[1]:.1f} {pos[2]:.1f}: put at "
+        f"{spot[0]:.1f} {spot[1]:.1f} {spot[2]:.1f}")
+    return True
+
+
 def move_allowed(server, peer, pos):
     """Speed check for a position report (see MOVE_LIMIT). True if it may be used."""
+    if fell_out(server, peer, pos):
+        return False
     now = time.time()
     if not MOVE_CHECK or getattr(peer, "move_at", None) is None:
         return True

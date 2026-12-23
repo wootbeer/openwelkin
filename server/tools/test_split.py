@@ -20,7 +20,7 @@ import time
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 SERVER = os.path.dirname(TOOLS)
-OFFSET = 200
+OFFSET = int(os.environ.get("MW_TEST_PORT_OFFSET", "0") or 0) or 200  # another one per suite run side by side
 os.environ["MW_PORT_OFFSET"] = str(OFFSET)
 sys.path[:0] = [SERVER, TOOLS]
 root = tempfile.mkdtemp(prefix="mw-split-")

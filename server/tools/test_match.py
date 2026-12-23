@@ -717,6 +717,8 @@ def a_moves_to(pos, typ=40130):
 
 
 ls.MOVE_CHECK = True
+kept = pa.match.terrain, pa.match.walls
+pa.match.terrain = None  # these moves are not on the map's real ground
 pa.pos = (0.0, 0.0, 0.0)
 ls.placed(pa)
 wait(pa, 5)
@@ -744,6 +746,52 @@ ls.placed(pa)
 ok &= check("speed check: right after a respawn or goto, an old report is dropped quietly",
             not a_moves_to((500.0, 0.0, 500.0)) and not got(A, 33000))
 ls.MOVE_CHECK = False
+
+
+# a robot that falls through the ground is put back on it; the heights are a real fall's (2026-12-17)
+class Plain:
+    clear = staticmethod(lambda a, b: True)  # as Terrain and as Walls: nothing in the way
+    height = staticmethod(lambda x, z: -70.0)
+
+
+class Tunnel(Plain):
+    clear = staticmethod(lambda a, b: not a[1] > -200.0 > b[1])  # a floor at -200
+
+
+FALL = (-74.95, -83.96, -95.96, -110.26)
+
+def a_falls(walls, ys=FALL, gap=0.5):
+    """Fall from standing at 10,-69,-38; the y of the places sent back."""
+    sent.clear()
+    pa.match.terrain, pa.match.walls, pa.pos = Plain, walls, (10.0, -69.0, -38.0)
+    pa.match.trails.pop(pa.player_rid, None)
+    for y in (-69.0, *ys):
+        trail = pa.match.trails.get(pa.player_rid, ())
+        for i, (when, at) in enumerate(trail):  # gap seconds pass
+            trail[i] = (when - gap, at)
+        a_moves_to((10.0, y, -38.0))
+    return [struct.unpack("<3f", b) for b in got(A, 33000)]
+
+
+ok &= check("fall: put back on the ground above", a_falls(Plain) == [(10.0, -68.0, -38.0)] and pa.pos == (10.0, -68.0, -38.0))
+sent.clear()
+ok &= check("fall: a late report from under the map is dropped", not a_moves_to((10.0, -125.8, -38.0))
+            and pa.pos == (10.0, -68.0, -38.0) and not got(A, 33000))
+pa.rescued_at -= 5
+ok &= check("fall: again soon after goes to the spawn point",
+            a_falls(Plain) == [struct.unpack("<3f", struct.pack("<3f", *ls.spawn_point(pa.match, pa.slot, ls.nation_of(pa.cid))))])
+pa.rescued_at = -1e9
+ok &= check("fall: into a tunnel is left alone", a_falls(Tunnel) == [] and round(pa.pos[1], 2) == -110.26)
+ok &= check("fall: walking down slowly under the ground is left alone", a_falls(Plain, gap=5.0) == [])
+ok &= check("fall: a drop that ends above the ground is left alone", a_falls(Plain, ys=(-20.0, -69.0)) == [])
+ok &= check("fall: no model data, left alone", a_falls(None) == [])
+pa.vehicle = (1, 0)
+ok &= check("fall: in a vehicle, left alone", a_falls(Plain) == [])
+pa.vehicle = None
+pa.player_dead = True
+ok &= check("fall: dead, left alone", a_falls(Plain) == [])
+pa.player_dead = False
+pa.match.terrain, pa.match.walls = kept
 
 # account logout (gate closed) takes its characters out of the game
 ls.GAME_SERVER = server
