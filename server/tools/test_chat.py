@@ -29,6 +29,9 @@ async def player(name, nation=1):
     return gate, cid
 
 
+NEAR = struct.pack("<3I", 1, 77, 1)  # local chat (21,21052): how many robots are near, their owners, the sender's id
+
+
 def say(gate, text, type_=21513, before=b""):
     gate.send(ls.Message(21, type_, body=before + ls.wstr(text)))
 
@@ -104,7 +107,7 @@ async def scenario():
     check("broadcast reaches the others", await heard(ben) == (21514, amy_id, "amy", "hello"))
     check("broadcast comes back to the sender", await heard(amy) == (21514, amy_id, "amy", "hello"))
     await asyncio.sleep(ls.CHAT_EVERY + 0.1)
-    say(amy, "not in a battle", 21052)
+    say(amy, "not in a battle", 21052, NEAR)
     check("no battle, no battle chat", await heard(ben, 0.4) is None and await heard(amy, 0.2) is None)
     await asyncio.sleep(ls.CHAT_EVERY + 0.1)
     cara, _ = await player("cara")
@@ -113,11 +116,15 @@ async def scenario():
     await battle(ben, ben_id)
     await battle(dan, dan_id)  # MW_MATCH_PLAYERS is 2: a new match
     await asyncio.sleep(0.5)
-    say(amy, "in battle", 21052)
+    say(amy, "in battle", 21052, NEAR)
     check("battle chat reaches the same match", await heard(ben) == (21211, amy_id, "amy", "in battle"))
     check("the client shows its own battle chat", await heard(amy, 0.3) is None)
     check("players in the hall do not get it", await heard(cara, 0.3) is None)
     check("players in another match do not get it", await heard(dan, 0.3) is None)
+    await asyncio.sleep(ls.CHAT_EVERY + 0.1)
+    for bad in (b"", struct.pack("<I", 0xFFFFFFFF), struct.pack("<II", 50, 1)):
+        amy.send(ls.Message(21, 21052, body=bad))
+    check("local chat with a bad list is dropped", await ts.answers(amy) and await heard(ben, 0.3) is None)
     await asyncio.sleep(ls.CHAT_EVERY + 0.1)
     say(amy, "country", 21004, struct.pack("<H", 5))
     check("the battle chat box reaches the match", await heard(ben) == (21204, amy_id, "amy", "country"))
@@ -431,6 +438,26 @@ async def scenario():
     ts.admin("role gail gm")
     gail, body = await online("gail", gail_id)
     check("a GM's character comes with GM level 101", body[13] == ls.GM_LEVEL["gm"])
+
+    # --- the Service tab: a message to the staff ---
+    while await heard(cara, 0.3):  # lines from before
+        pass
+    say(hal, "a player\r\n is stuck\x07", 21003)
+    check("a message to the staff reaches a GM, who can whisper back",
+          await heard(gail) == (21200, hal_id, "hal", "[Service] a player is stuck"))
+    check("the player hears it was sent", await heard(hal) == (21200, 0, "Server", "Your message was sent to the staff"))
+    check("other players do not see it", await heard(cara, 0.3) is None)
+    await asyncio.sleep(ls.CHAT_EVERY + 0.1)
+    say(hal, "again", 21003)
+    check("messages to the staff are limited", (await heard(hal))[3].startswith("Wait ") and await heard(gail, 0.3) is None)
+    say(gail, "!asks", 21003)
+    check("a GM can list them", (await heard(gail))[3].endswith(" hal: a player is stuck"))
+    await asyncio.sleep(ls.CHAT_EVERY + 0.1)
+    say(hal, "!asks", 21003)
+    check("a player can not", await heard(hal) == (21200, 0, "Server", "not allowed"))
+    hal.send(ls.Message(21, 21003, body=b"\xff\xff\xff\xff\xff"))
+    check("a broken one is ignored", await ts.answers(hal))
+    await asyncio.sleep(ls.CHAT_EVERY + 0.1)
     kick_cara = struct.pack("<I", hal_id) + ls.wstr("cara") + struct.pack("<I", 5)
     check("a player's /kick is refused", (await hal.request(13, 13041, kick_cara)).result != 0
           and "cara" in ts.admin("who"))
@@ -678,7 +705,7 @@ async def commanders(amy, cara):
     await asyncio.sleep(0.5)
     check("the first player of a side commands it", leader(kim_game.last(30020)) == (kim_id, "kim"))
     check("the next one is told who commands", leader(lou_game.last(30020)) == (kim_id, "kim"))
-    say(lou, "!order charge", 21052)
+    say(lou, "!order charge", 21052, NEAR)
     check("only the commander gives orders", (await heard(lou))[3] == "Only your side's commander can give orders")
     say(kim, "!order hold the  bridge", 21004, struct.pack("<H", 5))
     await asyncio.sleep(0.5)
@@ -686,10 +713,10 @@ async def commanders(amy, cara):
     check("an order reaches the commander's side, cleaned", kim_game.last(30030) == want and lou_game.last(30030) == want)
     check("and is not also a chat line", await heard(lou, 0.3) is None)
     await asyncio.sleep(ls.CHAT_EVERY + 0.1)
-    say(kim, "!order " + "x" * 300, 21052)
+    say(kim, "!order " + "x" * 300, 21052, NEAR)
     check("orders are rate-limited", (await heard(kim))[3].startswith("One order every"))
     await asyncio.sleep(ls.CHAT_EVERY + 0.1)
-    say(amy, "!ORDER go", 21052)
+    say(amy, "!ORDER go", 21052, NEAR)
     check("a player of neither side commands nobody", (await heard(amy))[3] == "Only your side's commander can give orders")
     await asyncio.sleep(ls.CHAT_EVERY + 0.1)
     say(cara, "!order go")
@@ -699,7 +726,7 @@ async def commanders(amy, cara):
     await asyncio.sleep(1.0)
     check("when the commander leaves, the next player commands", leader(lou_game.last(30020)) == (lou_id, "lou"))
     await asyncio.sleep(ls.CHAT_EVERY + 0.1)
-    say(lou, "!order " + "y" * 300, 21052)
+    say(lou, "!order " + "y" * 300, 21052, NEAR)
     await asyncio.sleep(0.5)
     check("an order is cut to ORDER_MAX", lou_game.last(30030) == ls.order_body("y" * ls.ORDER_MAX))
 

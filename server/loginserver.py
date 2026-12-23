@@ -1620,16 +1620,19 @@ MAX_SUITES = 10  # loadout presets per character
 MAX_SUITE_TEXT = 400  # characters in one preset (a name and a few dozen part ids)
 KICK_NOTICE = 1.5  # seconds a kicked player has to see why, before the connection closes
 CHAT_MAX, CHAT_EVERY, CHAT_QUEUE = 200, 0.5, 100  # characters in a line, seconds between a player's lines, lines waiting
+SERVICE_EVERY, SERVICE_KEEP = 10.0, 50  # seconds between a player's messages to the staff, messages `asks` can list
+NEARBY_MAX = 256  # robots a local chat line may list (on_chat_battle)
 GROUP_CHAT = 21202  # shown as CHATMESSAGEUI_GROUP, "[Division]": the battle group (on_chat_group)
 SQUAD_CHAT = 21203  # shown as CHATMESSAGEUI_DETACHMENT, "[Squadron Team]" (ReceiveChatMessageObserver 0x103884d0)
 # (21,21004) channels for squad chat. Real client 2026-11-19: the battle box has no such tab (its Team tab sends group
 # chat, 21063, see on_chat_group); ChatManager::SendMessage's third 21004 channel is 3, kept here in case it is used
 SQUAD_CHANNELS = (3, 4)
-GM_COMMANDS = {"who", "matches", "aim", "kick", "ban", "unban", "bans", "goto", "tell", "mute", "unmute", "unbattle"}
+GM_COMMANDS = {"who", "matches", "aim", "kick", "ban", "unban", "bans", "goto", "tell", "mute", "unmute", "unbattle", "asks"}
 GOTO_LIMIT = 100000.0  # goto refuses positions farther out than this
 GM_LEVEL = {"player": 0, "gm": 101, "admin": 110}  # sent in CharacterOnline; 101..110 makes the client a GM
 ROLE_COMMANDS = {"player": set(), "gm": GM_COMMANDS, "admin": GM_COMMANDS | {"ipban", "unipban", "role", "backup", "notice", "title"}}
 ONLINE_LOCK = threading.Lock()
+SERVICE = collections.deque(maxlen=SERVICE_KEEP)  # (time, character name, text) players sent to the staff, gone at a restart
 LOGIN_FAILS = {}  # ip -> [failure times]
 LOGIN_FAILS_LOCK = threading.Lock()
 
@@ -1781,6 +1784,7 @@ class Session:
         self.account = None
         self.gm_level = 0  # GM_LEVEL of the account's role when it logged in; the client opens its / commands with it
         self.character, self.next_chat, self.next_contact, self.next_division = None, 0.0, 0.0, 0.0
+        self.next_service = 0.0
         self.match = None  # (game server, match id) while in a battle: only the game server knows who shares a match
         self.squad = None  # (game server, match id, side, number) while in a battle squad, for squad chat
         self.send_lock = threading.Lock()
@@ -2394,9 +2398,9 @@ class Session:
 
     # Chat, tried with the real client. Hall: the Lobby tab sends (21,21513) str text, shown from (21,21514); whispers are
     # (21,21051) str name | str text, shown from (21,21200), and the client also has (21,21032) with that layout. Battle: see
-    # on_chat_channel. (21,21052) str text, shown from (21,21211), is from Game.dll only. All shown lines are u32 character
-    # id | str name | str text. The client shows its own whispers. A line starting with ! is a GM command: / is taken by
-    # the client's own commands.
+    # on_chat_channel. (21,21052), shown from (21,21211), is from Game.dll only. All shown lines are u32 character id |
+    # str name | str text. The client shows its own whispers. A line starting with ! is a GM command: / is taken by the
+    # client's own commands.
     def chat_text(self, msg, off=0):
         """The cleaned line and the offset after it, or None when it can not be sent now."""
         if msg.flags & MSG_REQUEST:
@@ -2455,7 +2459,37 @@ class Session:
         self.chat_to_all(msg, 21514, True)
 
     def on_chat_battle(self, msg):
-        self.chat_to_all(msg, 21211, False, same_match=True)
+        """Local chat (21,21052), ChatManager::SendMessage (0x1038816b), channel 3: u32 n | n x u32 robot owner | u32 own
+        id | str text. The client lists the players of its side within 300 of its robot; that list is not trusted, the
+        line goes to the match. The battle box has no tab for this channel."""
+        n = struct.unpack_from("<I", msg.body)[0] if len(msg.body) >= 4 else None
+        if n is None or n > NEARBY_MAX or len(msg.body) < 8 + 4 * n:
+            if msg.flags & MSG_REQUEST:
+                self.reply(msg, bytes(DEFAULT_REPLY_SIZE))
+            return
+        self.chat_to_all(msg, 21211, False, same_match=True, off=8 + 4 * n, same_side=True)
+
+    def on_chat_service(self, msg):
+        """The battle box's Service tab (21,21003), ChatManager::SendMessage (0x10388043), channel 7: str text, a
+        player's message to the staff. It shows as a whisper from the player, so a GM can whisper back."""
+        line = self.chat_text(msg)
+        if not line:
+            return
+        if line[0].startswith("!"):
+            return self.gm_chat(line[0][1:])
+        now, name = time.time(), self.character["name"]
+        if now < self.next_service:
+            wait = math.ceil(self.next_service - now)
+            return self.chat_line(21200, "Server", f"Wait {wait} s before you write to the staff again")
+        self.next_service = now + SERVICE_EVERY
+        log(f"[service] {name}: {line[0]}")
+        SERVICE.append((now, name, line[0]))
+        with ONLINE_LOCK:
+            staff = [s for s in ONLINE.values() if s.character and s.gm_level and s is not self]
+        for s in staff:
+            s.chat_line(21200, name, f"[Service] {line[0]}", self.character["id"])
+        # the same answer with or without staff online: a cheater could ask to see if anyone watches
+        self.chat_line(21200, "Server", "Your message was sent to the staff")
 
     def on_chat_channel(self, msg):
         """The battle chat box (21,21004): u16 channel | str text. Channel 5 is its Country tab, seen in game. The client
@@ -3467,6 +3501,7 @@ HANDLERS = {
     (20, 20116): Session.on_hold_tasks,          # Task_GetHoldTask (held missions: none)
     (21, 21513): Session.on_chat_broadcast,      # Chat_BigBugleSendMessage (hall Broadcast channel)
     (21, 21052): Session.on_chat_battle,         # chat in battle
+    (21, 21003): Session.on_chat_service,        # battle chat box, Service tab: a message to the staff
     (21, 21004): Session.on_chat_channel,        # battle chat box
     (21, 21063): Session.on_chat_group,          # battle group chat (a squad here)
     (13, 13041): Session.on_gm_kick,             # GM /kick (GMKickRes)
@@ -3874,6 +3909,8 @@ def on_login_message(link, msg):
         return match_rows()
     if kind == "aim":
         return aim_rows()
+    if kind == "asks":
+        return ask_rows()
     if kind == "backup":
         return backup_here()
     if kind == "notice":
@@ -6690,6 +6727,7 @@ ADMIN_HELP = """commands:
   goto <account> <x> <y> <z>             move a player's robot in battle (unstick someone)
   unbattle <account> [reason]            take a player out of their battle, back to the lobby (stays online)
   tell <character> <text>                a private line from Server to a player
+  asks                                   the last messages players sent to the staff (Service tab), newest first
   mute <character> <time>                no chat for a while; time like 30m, 12h, 7d
   unmute <character>
   ban <account> [time] [reason]          ban and kick; time like 30m, 12h, 7d, 2w (default: permanent)
@@ -6823,6 +6861,15 @@ def cmd_matches(args, actor):
 
 def cmd_aim(args, actor):
     return "\n".join(gather("aim", aim_rows)) or "no far shots at players yet"
+
+
+def ask_rows():
+    """Newest first: a GM in chat sees only the first ten rows. A line keeps its text in a chat line's length."""
+    return [f"{time.strftime('%m-%d %H:%M', time.localtime(when))} {name}: {text}" for when, name, text in reversed(list(SERVICE))]
+
+
+def cmd_asks(args, actor):
+    return "\n".join(gather("asks", ask_rows)) or "no messages to the staff"
 
 
 def cmd_kick(args, actor):
@@ -7042,7 +7089,7 @@ def cmd_role(args, actor):
 
 ADMIN_COMMANDS = {"who": cmd_who, "matches": cmd_matches, "aim": cmd_aim, "kick": cmd_kick, "ban": cmd_ban, "unban": cmd_unban,
                   "ipban": cmd_ipban, "unipban": cmd_unipban, "bans": cmd_bans, "role": cmd_role, "backup": cmd_backup, "notice": cmd_notice,
-                  "goto": cmd_goto, "unbattle": cmd_unbattle, "tell": cmd_tell, "mute": cmd_mute, "title": cmd_title,
+                  "goto": cmd_goto, "unbattle": cmd_unbattle, "tell": cmd_tell, "asks": cmd_asks, "mute": cmd_mute, "title": cmd_title,
                   "unmute": cmd_unmute, "help": lambda args, actor: ADMIN_HELP}
 
 

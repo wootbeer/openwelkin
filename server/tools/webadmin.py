@@ -52,6 +52,7 @@ PAGE = string.Template(STYLE + """<title>MarsWar admin</title>
 <p class=note>$note</p>
 <h2>Online</h2><pre>$who</pre>
 <h2>Matches</h2><pre>$matches</pre>
+<h2>Messages to the staff</h2><pre>$asks</pre>
 <h2>Bans</h2><pre>$bans</pre>
 <h2>Actions</h2>
 <form method=post action=/do><input type=hidden name=csrf value="$csrf"><input type=hidden name=action value=kick>
@@ -170,7 +171,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.respond(200, LOGIN.substitute(note=""))
         note, s["note"] = s["note"], ""
         self.respond(200, PAGE.substitute(note=html.escape(note), csrf=s["csrf"], who=html.escape(ask("who")),
-                                      matches=html.escape(ask("matches")), bans=html.escape(ask("bans"))))
+                                      matches=html.escape(ask("matches")), asks=html.escape(ask("asks")), bans=html.escape(ask("bans"))))
 
     def do_POST(self):
         if not self.trusted():

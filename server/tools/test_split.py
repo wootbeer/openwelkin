@@ -230,11 +230,11 @@ async def scenario():
 
     for p in (p1, p2, p3):
         await p.gate.request(13, 13004, struct.pack("<I", p.cid))
-    p1.gate.send(ls.Message(21, 21052, body=ls.wstr("hello match")))
+    p1.gate.send(ls.Message(21, 21052, body=struct.pack("<2I", 0, 1) + ls.wstr("hello match")))
     check("battle chat reaches a player on the same game server", await chat(p2.gate, 3) is not None)
     check("but not the same match id on another game server", await chat(p3.gate, 0.5) is None)
     await asyncio.sleep(ls.CHAT_EVERY + 0.1)
-    p3.gate.send(ls.Message(21, 21052, body=ls.wstr("!order go")))  # neither side: the game server says no
+    p3.gate.send(ls.Message(21, 21052, body=struct.pack("<2I", 0, 1) + ls.wstr("!order go")))  # neither side: refused
     told = await chat_reply(p3.gate)
     check("!order reaches the player's game server", told and "commander" in told, str(told))
     p3.g.send(10401, struct.pack("<fB", 0.0, 1), reliable=True)  # /a 1: the game server answers through the gate
@@ -263,6 +263,11 @@ async def scenario():
     m = await asyncio.wait_for(gina.recv(), 5)
     check("a GM command from a gate reaches login", m.type == 21200 and b"match" in m.body, str(m))
     check("and login could ask the gate", not seen("no answer to matches"))
+    await asyncio.sleep(ls.CHAT_EVERY + 0.1)
+    gina.send(ls.Message(21, 21003, body=ls.wstr("help me")))
+    await asyncio.wait_for(gina.recv(), 5)
+    reply = await asyncio.to_thread(admin, "asks")
+    check("login lists messages to the staff from the gate", reply.strip().endswith("gina: help me"), reply)
     gina.close()
     reply = await asyncio.to_thread(admin, "backup")
     check("backup copies both databases", "accounts.db ->" in reply and "characters.db ->" in reply, reply)

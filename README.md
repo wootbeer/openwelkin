@@ -197,6 +197,7 @@ python server/tools/admin.py who
 | `goto <account> <x> <y> <z>` | Move a player's robot in battle, for someone stuck |
 | `unbattle <account> [reason]` | Take a player out of their battle: they see the Record window and go back to the lobby, still online |
 | `tell <character> <text>` | A private line from Server to one player |
+| `asks` | The last 50 messages players sent to the staff (the battle chat box's Service tab), newest first |
 | `mute <character> <time>` | No chat for a while; time like `30m`, `12h`, `7d`. `!` commands still work |
 | `unmute <character>` | |
 | `ban <account> [time] [reason]` | Ban and kick. Time like `30m`, `12h`, `7d`, `2w`; without it the ban is permanent |
@@ -213,8 +214,11 @@ The hall's scrolling announcements are in `announcements.txt` next to the databa
 made on first start, and changes show the next time a player opens the hall.
 
 A player with the role `gm` or `admin` can also type commands in game chat, starting with `!`, like `!kick bob`. A `gm` can
-use `who`, `matches`, `aim`, `kick`, `goto`, `unbattle`, `tell`, `mute`, `unmute`, `ban`, `unban` and `bans`. An `admin` can also use `ipban`, `unipban`, `role`, `backup` and `notice`.
+use `who`, `matches`, `aim`, `kick`, `goto`, `unbattle`, `tell`, `asks`, `mute`, `unmute`, `ban`, `unban` and `bans`. An `admin` can also use `ipban`, `unipban`, `role`, `backup` and `notice`.
 The reply comes as a private message from Server, and the command goes in `admin.log`.
+
+What a player writes in the battle chat box's Service tab goes to every `gm` and `admin` online as a private message
+starting with `[Service]`. Whisper the player to answer. `asks` shows the ones you missed since the server started.
 
 The client also has its own GM commands starting with `/`, and the server turns them on for `gm` and `admin` characters
 at their next login: `/kick <character> <number>` works like `!kick`, `/announce` and `/say` like `!notice`, `/banchat

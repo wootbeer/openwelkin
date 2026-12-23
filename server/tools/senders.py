@@ -6,8 +6,9 @@ A request is built as Message(catalog, type, ...) followed by one small writer p
 size, so the layout can be listed without running the game.
 Usage: python tools/senders.py <Game.dll> [<catalog>:]<type> ...   (no types: every request the server handles)
 
-"loop" marks a jump back (a list of fields), "|?" a call that is not a known writer. Branches are not followed: the
-fields are listed in code order, so two ways to build one request show up one after the other."""
+"loop" marks a jump back (a list of fields), "n x u32" a writer of a whole list. Branches are not followed: the fields
+are listed in code order, so two ways to build one request show up one after the other, and a loop's fields once.
+With "missing": every request the client can send that the server has no handler for."""
 import os
 import re
 import sys
@@ -55,11 +56,34 @@ class Client:
                 if space and i.mnemonic == "cmp" and re.fullmatch(r"eax, (0x)?[0-9a-f]+", i.op_str):
                     size = int(i.op_str[5:], 0)
                 space = i.mnemonic == "call" and "get_space@" in names.split(" ")[-2]
+            if not space and not names.replace("_invalid_parameter_noinfo ", "").strip():
+                calls = [i.op_str for i in self.code(addr, 0x90) if i.mnemonic == "call" and i.op_str.startswith("0x")]
+                if len(calls) == 2 and all(self.kind(self.target(int(c, 16))) == "u32" for c in calls):
+                    self.kinds[addr] = "n x u32"
             if "write_7bit_value@" in names:
                 self.kinds[addr] = "str"
             elif size and "write@" in names:
                 self.kinds[addr] = {1: "u8", 2: "u16", 4: "u32"}.get(size, f"{size} bytes")
         return self.kinds[addr]
+
+    def catalog_before(self, at):
+        """The catalog of the last set_protocol_catalog call before image offset at."""
+        slot = next((a for a, n in self.imports.items() if "set_protocol_catalog@" in n), 0)
+        call = self.img.rfind(b"\xff\x15" + slot.to_bytes(4, "little"), max(0, at - 0x600), at)
+        pushed = re.search(rb"\x6a(.)(?:\x8b.{1,3})?$", self.img[call - 6:call], re.S) if call > 0 else None
+        return pushed[1][0] if pushed else None
+
+    def types(self):
+        """Every type number a request may be built with: pushed before the maker or before set_protocol_type."""
+        slot = next((a for a, n in self.imports.items() if "set_protocol_type@" in n), 0).to_bytes(4, "little")
+        found = {int.from_bytes(m[1], "little") for m in re.finditer(rb"\x68(..\x00\x00)(?=.{0,8}\xff\x15" + re.escape(slot) + b")",
+                                                                     self.img, re.S)}
+        at = -1
+        while (at := self.img.find(b"\xe8", at + 1)) >= 0:
+            if self.base + at + 5 + int.from_bytes(self.img[at + 1:at + 5], "little", signed=True) == MAKER:
+                pushed = re.findall(rb"\x68(..\x00\x00)", self.img[at - 40:at], re.S)
+                found.update(int.from_bytes(p, "little") for p in pushed)
+        return sorted(found - {0x200})  # a flag of the message, pushed next to the type
 
     def requests(self, type_, catalog=None):
         """(address, catalog, [fields]) for each place that builds a request of this type."""
@@ -74,6 +98,12 @@ class Client:
                     if i.mnemonic == "push" and re.fullmatch(r"(0x)?[0-9a-f]+", i.op_str) and i.address != self.base + at:
                         found = int(i.op_str, 0) if found is None else found
                     if i.mnemonic == "call":
+                        if "set_protocol_type@" in self.imported(i):  # the message was made before, its catalog set
+                            found = self.catalog_before(at)
+                            if found is None or catalog not in (None, found):
+                                break
+                            made = True
+                            continue
                         if i.op_str != hex(MAKER) or found is None or catalog not in (None, found):
                             break
                         made = True
@@ -87,6 +117,9 @@ class Client:
                 if i.mnemonic != "call":
                     continue
                 name = self.imported(i)
+                if "set_protocol_type@" in name:  # the next request of a switch: they share one send call
+                    yield self.base + at, found, fields
+                    break
                 if "write@Stream_Base" in name or "write_7bit" in name:
                     fields.append("raw:" + name[1:24])
                 if not i.op_str.startswith("0x"):
@@ -115,6 +148,13 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     client = Client(sys.argv[1])
+    if sys.argv[2:] == ["missing"]:
+        have = set(handled())
+        for typ in client.types():
+            for addr, c, fields in client.requests(typ):
+                if (c, typ) not in have:
+                    print(f"({c},{typ}) {addr:#x}: {' | '.join(fields) or 'empty'}")
+        sys.exit()
     wanted = [tuple(int(v) for v in a.split(":")) if ":" in a else (None, int(a)) for a in sys.argv[2:]] or handled()
     for cat, typ in wanted:
         rows = list(client.requests(typ, cat))
