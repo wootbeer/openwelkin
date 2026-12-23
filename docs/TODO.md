@@ -238,21 +238,31 @@ reply layout, and answer with real data.
       tools/test_login.py). Not tried in game: how to switch the window to gift mode (CBuyGoodsUI +0xf40, not 1)
 - [x] Every hall request the server handles compared with what Game.dll sends, 2026-12-23, offline: tools/senders.py
       lists the fields of a request in order. Three were wrong: gifts (24,24021), local chat (21,21052: it starts with
-      a list of nearby robots' owners, read as text before, so every line was dropped) and the Service tab (21,21003,
-      no handler: the message went nowhere)
-- [x] Service tab, 2026-12-23, offline: a player's message goes to online GMs as a whisper "[Service] ..." and into the
-      last 50 kept for the command `asks` (memory only); one per player every 10 s; the player gets the same answer
-      with or without staff online (tools/test_chat.py, test_split.py). Not tried in game
-- [ ] Requests Game.dll can send that have no handler (`senders.py <Game.dll> missing`), 93. They get the generic zeroed
+      a list of nearby robots' owners, read as text before, so every line was dropped) and a message to the staff (21,21003,
+      no handler: it went nowhere)
+- [x] Question window, 2026-12-23, offline: the lobby's Service button and the battle chat box's GM button (its "Service
+      tab") open dialog 0x81: ask the staff (21,21529), read the answers (21,21533), told of an answer (21,21535).
+      Kept in characters.db (table questions, 30 per character); commands `asks` and `answer`, also on the web admin
+      page. Five may wait per character, one every 10 s, the same reply with or without staff online, complaints
+      about GMs for admins only, no staff names. (21,21003), the chat box's channel 7 (a shortcut key), goes in the
+      same list (tools/test_login.py, test_chat.py, test_split.py). Not tried in game
+- [x] Gift cards, 2026-12-23, offline: (24,24023), from the shop, warehouse and lobby. Codes are made with `card`, 80
+      random bits, only the hash is kept (tables gift_cards, gift_card_uses), once per account, one try every 2 s; the
+      use is saved before anything is given (tools/test_login.py). Not tried in game; how long a code the input box
+      takes is not known (ours have 16 letters)
+- [ ] Currency exchange between players (the Market window, CMarketUI): (36,36001) order u32 character | u8 | u32 | u32;
+      (36,36002) cancel u32 character | u8 | u32; (36,36003) my orders u32 character | u8; (36,36005) my last trades
+      u32 character | u32 | u32; (36,36006) best five orders u8; (36,36007) a trade happened, pushed; (36,36008) day
+      and (36,36009) month price curve; (36,36010) last price. The u8 is probably sell or buy; error texts 36000 to
+      36005 (amounts 10 to 10000). It moves money between players: read every reply first, then build and test it alone
+- [ ] Requests Game.dll can send that have no handler (`senders.py <Game.dll> missing`), 90. They get the generic zeroed
       reply. Not known which ones the client's windows really send. By catalog:
       10: 10002; 11: 11100; 13: 13005 13010 13032 13039 13045 13047 13052; 14: 14034 14035 14036 14060 14061;
       15: 15020 15022 15058 15061 15070 15074 15087 15088 15089 15091; 17: 17002 17006 17012 17068 17069 17075
       17078 17079 17081 17084 17086 17089 17092 17098 17099 17111 17112; 18: 18003 18004 18024 18025 18027; 20:
-      20101 20102 20103 20104 20110 20111 20117; 21: 21048 21057 21058 21059 21060 21069 21073 21529 21533; 24:
-      24001 24005 24023 24040 24042 24043 24044 24045; 32: 32001 32002 32003 32004 32005 32006 32007 32016 32017
+      20101 20102 20103 20104 20110 20111 20117; 21: 21048 21057 21058 21059 21060 21069 21073; 24:
+      24001 24005 24040 24042 24043 24044 24045; 32: 32001 32002 32003 32004 32005 32006 32007 32016 32017
       32018 32019 32020 32023 32034 32035; 36: 36001 36002 36003 36005 36006 36008 36009 36010
-- [ ] (21,21529) u32 | u32 | u8 | str and (21,21533) 3 x u32 look like ChatManager's request_AddPlayerAsk and
-      request_GetLastMonthPlayerAsk, a question form to the GMs with a list of old questions: check, and join it with `asks`
 - [x] (24,24006) GS_UpdateItemInUse
 - [x] (24,24008) GS_RequestAllGoodsFlyweight
 - [x] (24,24010) GS_UpdateGoodsInSell

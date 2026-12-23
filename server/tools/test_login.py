@@ -251,5 +251,122 @@ with open(ls.LOG.name, encoding="utf-8") as f:
     written = f.read()
 ok &= check("a newline in a log line starts an indented line", written.splitlines()[1], "  12:00:00 [admin] forged\\x1b[2J \\u202eevil")
 ok &= check("and a Chinese name is logged as it is", "\u5c0f\u660e" in written.splitlines()[0], True)
+
+# --- the question window: ask the staff, read the answers ---
+del ls.STORE.save  # from here on characters are really saved (in the temporary folder): these tables point at them
+admin = lambda line: ls.admin_command(line, "test")  # noqa: E731
+EVIL = "x'); DROP TABLE questions;-- <b>\r\n\x1b[2J"
+asker, other = FakeSession(ip="5.5.6.1"), FakeSession(ip="5.5.6.2")
+for sess, acc, who in ((asker, "askacct", "Asker"), (other, "otheracct", "Other")):
+    sess.account = acc
+    cid = ls.STORE.create(acc, who, gender=1, model=1, state=1, raw="")
+    sess.character = ls.STORE.by_id(cid)
+ask_id, other_id = asker.character["id"], other.character["id"]
+
+
+def req(sess, typ, body, cat=21):
+    sess.next_service = sess.next_card = 0
+    sess.handle(ls.Message(cat, typ, token=1, flags=ls.MSG_REQUEST, body=body))
+    return sess.sent[-1]
+
+
+def question(text, cid=ask_id, parent=0, kind=2, sess=asker):
+    return req(sess, 21529, struct.pack("<IIB", cid, parent, kind) + ls.wstr(text)).result
+
+
+def questions(sess=asker, cid=ask_id, skip=0, most=10):
+    """[(number, parent, kind, gm, question, answer, state)] as the client reads the list."""
+    r = req(sess, 21533, struct.pack("<III", cid, skip, most))
+    if r.result:
+        return r.result
+    n, off, out = struct.unpack_from("<I", r.body)[0], 4, []
+    for _ in range(n):
+        num, parent, kind, _ = struct.unpack_from("<IIBI", r.body, off)
+        _, off = ls.read_wstr(r.body, off + 13)
+        gm, off = ls.read_wstr(r.body, off + 4)
+        text, off = ls.read_wstr(r.body, off)
+        answer, off = ls.read_wstr(r.body, off)
+        state = r.body[off]
+        asked, off = ls.read_wstr(r.body, off + 1)
+        answered, off = ls.read_wstr(r.body, off)
+        out.append((num, parent, kind, gm, text, answer, state, bool(asked), bool(answered)))
+    assert off == len(r.body)
+    return out
+
+
+ok &= check("no questions yet", questions(), [])
+ok &= check("a question is taken", question(EVIL), 0)
+clean = "x'); DROP TABLE questions;-- <b>[2J"
+ok &= check("and listed as waiting, cleaned", questions(), [(1, 0, 2, "Staff", clean, "", 1, True, False)])
+asker.next_service = ls.time.time() + 5
+asker.handle(ls.Message(21, 21529, token=1, flags=ls.MSG_REQUEST, body=struct.pack("<IIB", ask_id, 0, 1) + ls.wstr("again")))
+ok &= check("not too fast", asker.sent[-1].result, ls.ERR_UNKNOWN)
+ok &= check("nor in another's name, of no kind, empty", [question("hi", cid=other_id), question("hi", kind=5), question(" \n")],
+            [ls.ERR_UNKNOWN] * 3)
+ok &= check("nor cut short", [req(asker, 21529, struct.pack("<IIB", ask_id, 0, 1)[:n]).result for n in (0, 4, 9)], [ls.ERR_PROTOCOL] * 3)
+ok &= check("nobody reads another's questions", questions(sess=other), ls.ERR_UNKNOWN)
+ok &= check("asks shows it", "Asker [Bug]: " + clean in admin("asks"), True)
+ok &= check("answer", (admin("answer 1 Fixed; thank you"), questions()[0][5:7]), ("answered question 1", ("Fixed; thank you", 2)))
+ok &= check("an answered one leaves the list, but can be read", ("no questions" in admin("asks"), "Answer: Fixed" in admin("asks 1")), (True, True))
+ok &= check("no such question", [admin("answer 99 hi"), admin("asks 99"), admin("answer x hi")[:5], admin("answer 1")[:5]],
+            ["no question 99", "no question 99", "usage", "usage"])
+ok &= check("a follow-up", (question("still broken", parent=1), questions()[0][:3]), (0, (2, 1, 2)))
+ok &= check("a follow-up to another's question starts a new one", (question("mine?", cid=other_id, parent=1, sess=other),
+                                                                 questions(other, other_id)[0][1]), (0, 0))
+ls.ACCOUNTS.set_role("carol", "gm")
+question("he cheats", kind=4)
+gm = lambda line: ls.gm_command("carol", line)  # noqa: E731
+n = questions()[0][0]
+ok &= check("a GM does not see complaints about GMs", ("he cheats" in gm("asks"), "still broken" in gm("asks"), gm(f"asks {n}"),
+                                                     gm(f"answer {n} no")), (False, True, f"no question {n}", f"no question {n}"))
+ok &= check("an admin does", "he cheats" in admin("asks") and "he cheats" in admin(f"asks {n}"), True)
+ok &= check("five may wait, not six", [question(f"q{i}") for i in range(4)], [0, 0, 0, ls.ERR_UNKNOWN])
+for i in range(40):
+    for q in questions():
+        if q[6] == 1:
+            admin(f"answer {q[0]} ok")
+    question(f"more {i} " + "y" * 900)
+ok &= check("old ones go, long ones are cut", (ls.STORE.con.execute("SELECT COUNT(*), MAX(LENGTH(text)) FROM questions WHERE character_id = ?",
+                                                        (ask_id,)).fetchone()), (ls.QUESTIONS.KEEP, ls.QUESTIONS.TEXT_MAX))
+ok &= check("a list is one page, whatever is asked", (len(questions(most=0xFFFFFFFF)), questions(skip=0xFFFFFFFF)), (ls.QUESTIONS.PAGE, []))
+
+# --- gift cards ---
+
+
+def card(code, sess=asker, cid=ask_id):
+    r = req(sess, 24023, struct.pack("<I", cid) + ls.wstr(code), cat=24)
+    return r.result or ls.read_wstr(r.body, 0)[0]
+
+
+reply = admin("card crystal 500 2")
+code = reply.splitlines()[1]
+ok &= check("a card is made", (reply.splitlines()[0], len(code)), ("gift card #1: 500 Crystal, 2 use(s). The code is shown only now:", 16))
+money = ls.STORE.stats(ask_id)["money"]
+ok &= check("bad codes", [card(c) for c in ("", "x", "A" * 16, "' OR 1=1 --", "A" * 900, code[:15])], [54001] * 6)
+ok &= check("not for another's character", card(code, cid=other_id), 59999)
+typed = "-".join(code[i:i + 4] for i in range(0, 16, 4)).lower()
+ok &= check("the code works, typed any way", (card(typed), ls.STORE.stats(ask_id)["money"] - money), ("500 Crystal", 500))
+ok &= check("once per account", (card(code), ls.STORE.stats(ask_id)["money"] - money), (54005, 500))
+twin = ls.STORE.create("askacct", "Twin", gender=1, model=1, state=1, raw="")
+ok &= check("another character of the account does not help", card(code, cid=twin), 54005)
+ok &= check("another account may", card(code, other, other_id), "500 Crystal")
+third = FakeSession(ip="5.5.6.3")
+third.account = "thirdacct"
+third_id = ls.STORE.create("thirdacct", "Third", gender=1, model=1, state=1, raw="")
+ok &= check("then it is used up", card(code, third, third_id), 54002)
+asker.next_card = ls.time.time() + 5
+asker.handle(ls.Message(24, 24023, token=1, flags=ls.MSG_REQUEST, body=struct.pack("<I", ask_id) + ls.wstr(code)))
+ok &= check("no fast guessing", asker.sent[-1].result, 59999)
+pkg = admin("card package 9000").splitlines()[1]
+ok &= check("a package card fills the warehouse", (card(pkg), len(ls.STORE.items(ask_id))), ("Infantry 30 Days Package", 3))
+gone = admin("card credit 5").splitlines()[1]
+ok &= check("a deleted card", (admin("uncard 3"), admin("uncard 3"), card(gone)), ("gift card 3 no longer works", "no gift card 3", 54003))
+ok &= check("bad card commands", [admin(f"card {a}")[:5] for a in ("", "crystal", "crystal 0", "crystal -5", "crystal 2000000", "gold 5",
+                                                              "package 5", "credit 5 0", "credit 5 5 5")], ["usage"] * 9)
+ok &= check("cards lists them, without codes", ("#1 500 Crystal, used 2 of 2" in admin("cards"), code in admin("cards")), (True, False))
+ok &= check("a GM can not make cards", gm("card crystal 5"), "not allowed")
+ls.STORE.con.commit()
+kept = b"".join(open(os.path.join(d, f), "rb").read() for d, _, fs in os.walk(ls.STATE_DIR) for f in fs)
+ok &= check("no code is written to disk", [c.encode() in kept for c in (code, pkg, gone)], [False] * 3)
 print("all ok" if ok else "FAILURES")
 sys.exit(0 if ok else 1)

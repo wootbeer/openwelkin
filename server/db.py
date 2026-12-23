@@ -70,6 +70,18 @@ CREATE TABLE IF NOT EXISTS division_members (
     division_id INTEGER NOT NULL REFERENCES divisions (id) ON DELETE CASCADE, state INTEGER NOT NULL,
     since INTEGER NOT NULL, donated INTEGER NOT NULL DEFAULT 0, title INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS division_members_division ON division_members (division_id);
+CREATE TABLE IF NOT EXISTS questions (
+    id INTEGER PRIMARY KEY, character_id INTEGER NOT NULL REFERENCES characters (id), parent INTEGER NOT NULL,
+    kind INTEGER NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL, answer TEXT NOT NULL, answered INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS questions_character ON questions (character_id, id);
+CREATE INDEX IF NOT EXISTS questions_answered ON questions (answered, id);
+CREATE TABLE IF NOT EXISTS gift_cards (
+    id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, amount INTEGER NOT NULL,
+    uses INTEGER NOT NULL, used INTEGER NOT NULL, created INTEGER NOT NULL, made_by TEXT NOT NULL,
+    deleted INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS gift_card_uses (
+    card_id INTEGER NOT NULL REFERENCES gift_cards (id), account TEXT NOT NULL,
+    character_id INTEGER NOT NULL REFERENCES characters (id), at INTEGER NOT NULL, PRIMARY KEY (card_id, account));
 """
 
 
@@ -124,6 +136,19 @@ CREATE TABLE IF NOT EXISTS division_members (
     donated BIGINT NOT NULL DEFAULT 0, title BIGINT NOT NULL DEFAULT 0, INDEX division_members_division (division_id),
     FOREIGN KEY (character_id) REFERENCES characters (id),
     FOREIGN KEY (division_id) REFERENCES divisions (id) ON DELETE CASCADE)%(t)s;
+CREATE TABLE IF NOT EXISTS questions (
+    id BIGINT PRIMARY KEY, character_id BIGINT NOT NULL, parent BIGINT NOT NULL, kind BIGINT NOT NULL,
+    at BIGINT NOT NULL, text MEDIUMTEXT NOT NULL, answer MEDIUMTEXT NOT NULL, answered BIGINT NOT NULL,
+    INDEX questions_character (character_id, id), INDEX questions_answered (answered, id),
+    FOREIGN KEY (character_id) REFERENCES characters (id))%(t)s;
+CREATE TABLE IF NOT EXISTS gift_cards (
+    id BIGINT PRIMARY KEY, code_hash VARCHAR(64) NOT NULL UNIQUE, kind VARCHAR(16) NOT NULL, amount BIGINT NOT NULL,
+    uses BIGINT NOT NULL, used BIGINT NOT NULL, created BIGINT NOT NULL, made_by VARCHAR(100) NOT NULL,
+    deleted BIGINT NOT NULL)%(t)s;
+CREATE TABLE IF NOT EXISTS gift_card_uses (
+    card_id BIGINT NOT NULL, account VARCHAR(64) NOT NULL, character_id BIGINT NOT NULL, at BIGINT NOT NULL,
+    PRIMARY KEY (card_id, account), FOREIGN KEY (card_id) REFERENCES gift_cards (id),
+    FOREIGN KEY (character_id) REFERENCES characters (id))%(t)s;
 """ % {"t": MARIADB_TABLES}
 
 
@@ -512,6 +537,70 @@ def write_division_member(con, cid, row):
         con.execute("INSERT INTO division_members VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (character_id) DO UPDATE SET "
                     "division_id = excluded.division_id, state = excluded.state, since = excluded.since, "
                     "donated = excluded.donated, title = excluded.title", (cid, *(list(row[:5]) + [0, 0])[:5]))
+
+
+QUESTIONS = "SELECT id, character_id, parent, kind, at, text, answer, answered FROM questions "
+
+
+def add_question(con, cid, parent, kind, now, text, keep):
+    """A character's message to the staff; returns its number. Past keep of them the oldest go (call inside a
+    transaction)."""
+    n = con.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM questions").fetchone()[0]
+    con.execute("INSERT INTO questions VALUES (?, ?, ?, ?, ?, ?, '', 0)", (n, cid, parent, kind, now, text))
+    old = con.execute("SELECT id FROM questions WHERE character_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?", (cid, keep)).fetchone()
+    if old:
+        con.execute("DELETE FROM questions WHERE character_id = ? AND id <= ?", (cid, old[0]))
+    return n
+
+
+def questions_of(con, cid, skip, most):
+    """A character's questions, newest first."""
+    return con.execute(QUESTIONS + "WHERE character_id = ? ORDER BY id DESC LIMIT ? OFFSET ?", (cid, most, skip)).fetchall()
+
+
+def question(con, n):
+    return con.execute(QUESTIONS + "WHERE id = ?", (n,)).fetchone()
+
+
+def open_questions(con, most, not_kind=0):
+    """Questions without an answer, oldest first, without those of not_kind."""
+    return con.execute(QUESTIONS + "WHERE answered = 0 AND kind <> ? ORDER BY id LIMIT ?", (not_kind, most)).fetchall()
+
+
+def answer_question(con, n, text, now):
+    con.execute("UPDATE questions SET answer = ?, answered = ? WHERE id = ?", (text, now, n))
+
+
+CARDS = "SELECT id, kind, amount, uses, used, created, made_by, deleted FROM gift_cards "
+
+
+def add_gift_card(con, code_hash, kind, amount, uses, now, by):
+    """A new gift card; returns its number (call inside a transaction). Only the code's hash is kept."""
+    n = con.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM gift_cards").fetchone()[0]
+    con.execute("INSERT INTO gift_cards VALUES (?, ?, ?, ?, ?, 0, ?, ?, 0)", (n, code_hash, kind, amount, uses, now, by))
+    return n
+
+
+def gift_card(con, code_hash):
+    return con.execute(CARDS + "WHERE code_hash = ?", (code_hash,)).fetchone()
+
+
+def gift_cards(con, most):
+    return con.execute(CARDS + "ORDER BY id DESC LIMIT ?", (most,)).fetchall()
+
+
+def gift_card_used(con, card, account):
+    """Did this account use the card already?"""
+    return con.execute("SELECT 1 FROM gift_card_uses WHERE card_id = ? AND account = ?", (card, account)).fetchone() is not None
+
+
+def use_gift_card(con, card, account, cid, now):
+    con.execute("INSERT INTO gift_card_uses VALUES (?, ?, ?, ?)", (card, account, cid, now))
+    con.execute("UPDATE gift_cards SET used = used + 1 WHERE id = ?", (card,))
+
+
+def delete_gift_card(con, card):
+    return con.execute("UPDATE gift_cards SET deleted = 1 WHERE id = ? AND deleted = 0", (card,)).rowcount > 0
 
 
 def open_characters(path):

@@ -464,6 +464,11 @@ def package(pkg_id):
     return next((p for p in PACKAGES if p[0] == pkg_id), None)
 
 
+def package_items(pkg):
+    """The items a PACKAGES row puts in the warehouse."""
+    return [{"goods": GOODS_OF[pid], "item": pid, "days": pkg[5], "expires": 0, "active": False} for pid in pkg[2]]
+
+
 def weapon_stats(wid):
     """(ammo, timing) for the weapon snapshot."""
     ammo, interval = WEAPONS.get(wid, (WEAPON_AMMO, WEAPON_TIMING[0], 0))[:2]
@@ -1499,6 +1504,146 @@ class Divisions:
 DIVISIONS = Divisions(STORE.con)
 
 
+class Questions:
+    """Players' messages to the staff and the answers (gate only), in characters.db. Uses STORE.lock."""
+    KINDS = {1: "Help", 2: "Bug", 3: "Report", 4: "About a GM"}  # the client's GMAskUI_AskType_<n>
+    ABOUT_GM = 4  # only admins see these
+    KEEP, OPEN, PAGE, TEXT_MAX = 30, 5, 10, 500  # kept per character, unanswered at once, rows in a list, characters
+
+    def __init__(self, con):
+        self.con = con
+
+    def ask(self, cid, kind, text, parent=0):
+        """The question's number, 0 when the character has too many without an answer, None if it was not saved."""
+        with STORE.lock:
+            try:
+                mine = db.questions_of(self.con, cid, 0, self.KEEP)
+                if sum(not row[7] for row in mine) >= self.OPEN:
+                    return 0
+                if parent not in [row[0] for row in mine]:
+                    parent = 0
+                STORE.save()  # a new character's row has to be there first
+                with self.con:
+                    return db.add_question(self.con, cid, parent, kind, int(time.time()), text, self.KEEP)
+            except db.Error as e:
+                log(f"question not saved: {e!r}")
+                return None
+
+    def of(self, cid, skip, most):
+        with STORE.lock:
+            return db.questions_of(self.con, cid, min(skip, self.KEEP), min(most, self.PAGE))
+
+    def rows(self, admin):
+        """What `asks` shows: the questions without an answer, oldest first."""
+        with STORE.lock:
+            found = db.open_questions(self.con, 50, 0 if admin else self.ABOUT_GM)
+            return [self.line(row) for row in found]
+
+    def line(self, row):
+        n, cid, _, kind, at, text = row[:6]
+        name = (STORE.by_id(cid) or {}).get("name", "?")
+        return f"#{n} {time.strftime('%m-%d %H:%M', time.localtime(at))} {name} [{self.KINDS.get(kind, '?')}]: {text}"
+
+    def show(self, n, admin):
+        """One question in pieces short enough for chat lines."""
+        with STORE.lock:
+            row = db.question(self.con, n)
+            if not row or (row[3] == self.ABOUT_GM and not admin):
+                return None
+            text = self.line(row) + (f" | Answer: {row[6]}" if row[7] else "")
+        return [text[i:i + CHAT_MAX] for i in range(0, len(text), CHAT_MAX)]
+
+    def answer(self, n, text, admin):
+        """The character id the answer is for, or None."""
+        with STORE.lock:
+            row = db.question(self.con, n)
+            if not row or (row[3] == self.ABOUT_GM and not admin):
+                return None
+            with self.con:
+                db.answer_question(self.con, n, text, int(time.time()))
+            return row[1]
+
+
+class GiftCards:
+    """Codes that give Crystal, Credit or a package, made with the `card` command (gate only), in characters.db. Only
+    a code's hash is kept, so nobody can use the codes from a copy of the database. Uses STORE.lock."""
+    LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no I, O, 0, 1: 32 letters, so 16 of them are 80 random bits
+    LENGTH, AMOUNT_MAX, USES_MAX = 16, 1_000_000, 100_000
+    MISSING, USED_UP, DELETED, ONCE, UNKNOWN = 54001, 54002, 54003, 54005, 59999  # the client's texts
+
+    def __init__(self, con):
+        self.con = con
+
+    @staticmethod
+    def hash(code):
+        return hashlib.sha256(code.encode()).hexdigest()
+
+    @staticmethod
+    def what(kind, amount):
+        if kind == "package":
+            pkg = package(amount)
+            return pkg[1] if pkg else "a package that is no longer there"
+        return f"{amount} {kind.capitalize()}"
+
+    def make(self, what, amount, uses, by):
+        code = "".join(secrets.choice(self.LETTERS) for _ in range(self.LENGTH))
+        with STORE.lock, self.con:
+            return db.add_gift_card(self.con, self.hash(code), what, amount, uses, int(time.time()), by), code
+
+    def rows(self):
+        with STORE.lock:
+            return [f"#{n} {self.what(kind, amount)}, used {used} of {uses}, made {time.strftime('%Y-%m-%d', time.localtime(at))} by {by}"
+                    + (" (deleted)" if deleted else "") for n, kind, amount, uses, used, at, by, deleted in db.gift_cards(self.con, 50)]
+
+    def delete(self, n):
+        with STORE.lock, self.con:
+            return db.delete_gift_card(self.con, n)
+
+    def redeem(self, account, cid, typed):
+        """(what the card gave, 0) or (None, error code). The use is saved before anything is given, so a crash in
+        between never gives it twice."""
+        code = re.sub(r"[\s-]", "", typed).upper()
+        if len(code) != self.LENGTH or not set(code) <= set(self.LETTERS):
+            return None, self.MISSING
+        with STORE.lock:
+            try:
+                card = db.gift_card(self.con, self.hash(code))
+                if not card:
+                    return None, self.MISSING
+                n, kind, amount, uses, used, _, _, deleted = card
+                if deleted:
+                    return None, self.DELETED
+                if db.gift_card_used(self.con, n, account):
+                    return None, self.ONCE
+                if used >= uses:
+                    return None, self.USED_UP
+                pkg = package(amount) if kind == "package" else None
+                if kind == "package" and not pkg:
+                    return None, 54007  # "No merchandise gift cards."
+                if pkg and len(STORE.items(cid)) >= GIFT_ITEMS:
+                    return None, 24009
+                STORE.save()  # a new character's row has to be there first
+                with self.con:
+                    db.use_gift_card(self.con, n, account, cid, int(time.time()))
+            except db.Error as e:
+                log(f"gift card: {e!r}")
+                return None, self.UNKNOWN
+            if pkg:
+                STORE.buy(cid, package_items(pkg), "money", 0)
+            else:
+                STORE.add_stats(cid, **{"money" if kind == "crystal" else "points": amount})
+                try:
+                    STORE.save()
+                except db.Error as e:  # still in memory: the save thread tries again
+                    log(f"store: save failed: {e!r}")
+            text = self.what(kind, amount)
+            STORE.add_log(cid, f"Gift card #{n}: {text}")
+            return text, 0
+
+
+QUESTIONS, GIFT_CARDS = Questions(STORE.con), GiftCards(STORE.con)
+
+
 def valid_name(name):
     """A character name a player may take. Besides NAME_RE: no other forms of a plain character (fullwidth letters,
     superscript digits: NFKC changes them), no ASCII letters mixed with other scripts (a Cyrillic A, U+0410, in "Admin"),
@@ -1511,9 +1656,9 @@ def valid_name(name):
                         for w in re.split(r"[\d_]+", n)))
 
 
-def clean_line(text):
+def clean_line(text, most=None):
     """Text that is safe to show or log on one line: no control characters, not too long."""
-    return " ".join("".join(c for c in text if c.isprintable()).split())[:CHAT_MAX]
+    return " ".join("".join(c for c in text if c.isprintable()).split())[:most or CHAT_MAX]
 
 
 class Accounts:
@@ -1620,19 +1765,18 @@ MAX_SUITES = 10  # loadout presets per character
 MAX_SUITE_TEXT = 400  # characters in one preset (a name and a few dozen part ids)
 KICK_NOTICE = 1.5  # seconds a kicked player has to see why, before the connection closes
 CHAT_MAX, CHAT_EVERY, CHAT_QUEUE = 200, 0.5, 100  # characters in a line, seconds between a player's lines, lines waiting
-SERVICE_EVERY, SERVICE_KEEP = 10.0, 50  # seconds between a player's messages to the staff, messages `asks` can list
+SERVICE_EVERY, CARD_EVERY = 10.0, 2.0  # seconds between a player's messages to the staff, and between gift card tries
 NEARBY_MAX = 256  # robots a local chat line may list (on_chat_battle)
 GROUP_CHAT = 21202  # shown as CHATMESSAGEUI_GROUP, "[Division]": the battle group (on_chat_group)
 SQUAD_CHAT = 21203  # shown as CHATMESSAGEUI_DETACHMENT, "[Squadron Team]" (ReceiveChatMessageObserver 0x103884d0)
 # (21,21004) channels for squad chat. Real client 2026-11-19: the battle box has no such tab (its Team tab sends group
 # chat, 21063, see on_chat_group); ChatManager::SendMessage's third 21004 channel is 3, kept here in case it is used
 SQUAD_CHANNELS = (3, 4)
-GM_COMMANDS = {"who", "matches", "aim", "kick", "ban", "unban", "bans", "goto", "tell", "mute", "unmute", "unbattle", "asks"}
+GM_COMMANDS = {"who", "matches", "aim", "kick", "ban", "unban", "bans", "goto", "tell", "mute", "unmute", "unbattle", "asks", "answer"}
 GOTO_LIMIT = 100000.0  # goto refuses positions farther out than this
 GM_LEVEL = {"player": 0, "gm": 101, "admin": 110}  # sent in CharacterOnline; 101..110 makes the client a GM
-ROLE_COMMANDS = {"player": set(), "gm": GM_COMMANDS, "admin": GM_COMMANDS | {"ipban", "unipban", "role", "backup", "notice", "title"}}
+ROLE_COMMANDS = {"player": set(), "gm": GM_COMMANDS, "admin": GM_COMMANDS | {"ipban", "unipban", "role", "backup", "notice", "title", "card", "cards", "uncard"}}
 ONLINE_LOCK = threading.Lock()
-SERVICE = collections.deque(maxlen=SERVICE_KEEP)  # (time, character name, text) players sent to the staff, gone at a restart
 LOGIN_FAILS = {}  # ip -> [failure times]
 LOGIN_FAILS_LOCK = threading.Lock()
 
@@ -1784,7 +1928,7 @@ class Session:
         self.account = None
         self.gm_level = 0  # GM_LEVEL of the account's role when it logged in; the client opens its / commands with it
         self.character, self.next_chat, self.next_contact, self.next_division = None, 0.0, 0.0, 0.0
-        self.next_service = 0.0
+        self.next_service, self.next_card = 0.0, 0.0
         self.match = None  # (game server, match id) while in a battle: only the game server knows who shares a match
         self.squad = None  # (game server, match id, side, number) while in a battle squad, for squad chat
         self.send_lock = threading.Lock()
@@ -2470,26 +2614,86 @@ class Session:
         self.chat_to_all(msg, 21211, False, same_match=True, off=8 + 4 * n, same_side=True)
 
     def on_chat_service(self, msg):
-        """The battle box's Service tab (21,21003), ChatManager::SendMessage (0x10388043), channel 7: str text, a
-        player's message to the staff. It shows as a whisper from the player, so a GM can whisper back."""
+        """A message to the staff typed in the battle chat box (21,21003), ChatManager::SendMessage (0x10388043), channel
+        7: str text. A keyboard shortcut picks that channel; the box's GM button opens the question window instead
+        (on_question). Both end up in the same list."""
         line = self.chat_text(msg)
         if not line:
             return
         if line[0].startswith("!"):
             return self.gm_chat(line[0][1:])
-        now, name = time.time(), self.character["name"]
-        if now < self.next_service:
-            wait = math.ceil(self.next_service - now)
-            return self.chat_line(21200, "Server", f"Wait {wait} s before you write to the staff again")
-        self.next_service = now + SERVICE_EVERY
-        log(f"[service] {name}: {line[0]}")
-        SERVICE.append((now, name, line[0]))
+        if self.ask_staff(self.character["id"], 1, line[0]):
+            # the same answer with or without staff online: a cheater could ask to see if anyone watches
+            self.chat_line(21200, "Server", "Your message was sent to the staff")
+
+    def ask_staff(self, cid, kind, text, parent=0):
+        """Save a question and show it to the GMs online, as a whisper from the player. False when it is refused; the
+        player is told why."""
+        wait = math.ceil(self.next_service - time.time())
+        if wait > 0:
+            self.chat_line(21200, "Server", f"Wait {wait} s before you write to the staff again")
+            return False
+        n = QUESTIONS.ask(cid, kind, text, parent)
+        if not n:
+            self.chat_line(21200, "Server", "Your message was not saved, try again later" if n is None else
+                           "Wait until the staff has answered your earlier messages")
+            return False
+        self.next_service = time.time() + SERVICE_EVERY
+        name = STORE.by_id(cid)["name"]
+        log(f"[service] #{n} {name}: {text}")
+        level = GM_LEVEL["admin" if kind == QUESTIONS.ABOUT_GM else "gm"]
         with ONLINE_LOCK:
-            staff = [s for s in ONLINE.values() if s.character and s.gm_level and s is not self]
+            staff = [s for s in ONLINE.values() if s.character and s.gm_level >= level and s is not self]
         for s in staff:
-            s.chat_line(21200, name, f"[Service] {line[0]}", self.character["id"])
-        # the same answer with or without staff online: a cheater could ask to see if anyone watches
-        self.chat_line(21200, "Server", "Your message was sent to the staff")
+            s.chat_line(21200, name, f"[Service #{n}] {text}"[:CHAT_MAX], cid)
+        return True
+
+    # The question window (dialog 0x81, CGMAskUI), opened with the lobby's Service button and the battle chat box's GM
+    # button; read from Game.dll 2026-12-23, not tried in game.
+    def on_question(self, msg):
+        """request_AddPlayerAsk (21,21529): u32 character id | u32 number of the question it goes on from, else 0 | u8
+        kind (1 Seek Help, 2 BUG Submit, 3 Report, 4 Complaint GM) | str text. The reply has no body; on result 0 the
+        client asks for the list, else it shows the result's error text. It lets a player have five unanswered."""
+        try:
+            cid, parent, kind = struct.unpack_from("<IIB", msg.body)
+            kind = kind or 1  # none picked
+            text = clean_line(read_wstr(msg.body, 9)[0], QUESTIONS.TEXT_MAX)
+        except (struct.error, ValueError):
+            return self.reply(msg, b"", result=ERR_PROTOCOL)
+        ok = self.own_character(cid) and kind in QUESTIONS.KINDS and text and self.ask_staff(cid, kind, text, parent)
+        self.reply(msg, b"", result=0 if ok else ERR_UNKNOWN)
+
+    def on_questions(self, msg):
+        """request_GetLastMonthPlayerAskByCharacterID (21,21533): u32 character id | u32 rows to skip (0) | u32 rows (10).
+        Reply (0x103893f0): u32 n | n x (u32 number | u32 | u8 kind | u32 | str | u32 | str GM's name | str question | str
+        answer | u8 1 waiting, 2 answered | str time asked | str time answered). The staff's names are not told."""
+        if len(msg.body) < 12:
+            return self.reply(msg, b"", result=ERR_PROTOCOL)
+        cid, skip, most = struct.unpack_from("<III", msg.body)
+        if not self.own_character(cid):
+            return self.reply(msg, b"", result=ERR_UNKNOWN)
+        rows, body = QUESTIONS.of(cid, skip, most), b""
+        for n, _, parent, kind, at, text, answer, answered in rows:
+            when = [time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else "" for t in (at, answered)]
+            body += (struct.pack("<IIBI", n, parent, kind, cid) + wstr("") + struct.pack("<I", 0) + wstr("Staff")
+                     + wstr(text) + wstr(answer) + struct.pack("<B", 2 if answered else 1) + wstr(when[0]) + wstr(when[1]))
+        self.reply(msg, struct.pack("<I", len(rows)) + body)
+
+    def on_gift_card(self, msg):
+        """GS_ActivePresentCard (24,24023), "Please enter the gift card." in the shop, warehouse and lobby: u32 character id |
+        str code. Reply on result 0: str, shown under "Gift card exchange success."; else the result's error text."""
+        try:
+            cid = struct.unpack_from("<I", msg.body)[0]
+            code, _ = read_wstr(msg.body, 4)
+        except (struct.error, ValueError):
+            return self.reply(msg, b"", result=ERR_PROTOCOL)
+        now = time.time()
+        if not self.own_character(cid) or now < self.next_card:
+            return self.reply(msg, b"", result=GIFT_CARDS.UNKNOWN)
+        self.next_card = now + CARD_EVERY
+        text, error = GIFT_CARDS.redeem(self.account, cid, code)
+        log(f"{self.addr} gift card cid={cid} -> {text or error}")  # never the code
+        self.reply(msg, b"" if error else wstr(text), result=error)
 
     def on_chat_channel(self, msg):
         """The battle chat box (21,21004): u16 channel | str text. Channel 5 is its Country tab, seen in game. The client
@@ -2816,12 +3020,11 @@ class Session:
         if not self.own_character(cid) or not pkg:
             log(f"{self.addr} package buy refused: cid={cid} package={pkg_id}")
             return self.reply(msg, b"", result=24004)  # "Such items do not exist."
-        _, name, items, crystal, credit, days = pkg
+        _, name, _, crystal, credit, _ = pkg
         field, price = ("money", crystal) if currency == 1 else ("points", credit)
         if price < 0:
             return self.reply(msg, b"", result=24004)
-        new = [{"goods": GOODS_OF[pid], "item": pid, "days": days, "expires": 0, "active": False} for pid in items]
-        ok = STORE.buy(cid, new, field, price)
+        ok = STORE.buy(cid, package_items(pkg), field, price)
         log(f"{self.addr} package buy cid={cid} package={pkg_id} {field}-{price} -> {'ok' if ok else 'refused'}")
         if ok:
             STORE.add_log(cid, f"Bought {name} for {price} {'Crystal' if field == 'money' else 'Credit'}")
@@ -3501,7 +3704,10 @@ HANDLERS = {
     (20, 20116): Session.on_hold_tasks,          # Task_GetHoldTask (held missions: none)
     (21, 21513): Session.on_chat_broadcast,      # Chat_BigBugleSendMessage (hall Broadcast channel)
     (21, 21052): Session.on_chat_battle,         # chat in battle
-    (21, 21003): Session.on_chat_service,        # battle chat box, Service tab: a message to the staff
+    (21, 21003): Session.on_chat_service,        # battle chat box, a message to the staff
+    (21, 21529): Session.on_question,            # question window: ask the staff
+    (21, 21533): Session.on_questions,           # question window: my questions and the answers
+    (24, 24023): Session.on_gift_card,           # GS_ActivePresentCard: a gift card's code
     (21, 21004): Session.on_chat_channel,        # battle chat box
     (21, 21063): Session.on_chat_group,          # battle group chat (a squad here)
     (13, 13041): Session.on_gm_kick,             # GM /kick (GMKickRes)
@@ -3910,7 +4116,15 @@ def on_login_message(link, msg):
     if kind == "aim":
         return aim_rows()
     if kind == "asks":
-        return ask_rows()
+        return asks_here(int(msg["n"]), bool(msg["admin"]))
+    if kind == "answer":
+        return answer_here(int(msg["n"]), str(msg["text"]), bool(msg["admin"]))
+    if kind == "card":
+        return list(GIFT_CARDS.make(str(msg["what"]), int(msg["amount"]), int(msg["uses"]), str(msg["by"])))
+    if kind == "cards":
+        return GIFT_CARDS.rows()
+    if kind == "uncard":
+        return GIFT_CARDS.delete(int(msg["n"]))
     if kind == "backup":
         return backup_here()
     if kind == "notice":
@@ -6727,7 +6941,8 @@ ADMIN_HELP = """commands:
   goto <account> <x> <y> <z>             move a player's robot in battle (unstick someone)
   unbattle <account> [reason]            take a player out of their battle, back to the lobby (stays online)
   tell <character> <text>                a private line from Server to a player
-  asks                                   the last messages players sent to the staff (Service tab), newest first
+  asks [number]                          players' questions without an answer, or all of one question
+  answer <number> <text>                 answer a question; the player reads it in the question window
   mute <character> <time>                no chat for a while; time like 30m, 12h, 7d
   unmute <character>
   ban <account> [time] [reason]          ban and kick; time like 30m, 12h, 7d, 2w (default: permanent)
@@ -6737,6 +6952,9 @@ ADMIN_HELP = """commands:
   bans                                   list bans
   role <account> [player|gm|admin]       show or set an account's role
   title <character> dco|personnel|staff|none   a division officer title (the game's appoint window can not send it)
+  card <crystal|credit|package> <amount or package id> [uses]   make a gift card code (each account can use it once)
+  cards                                  list gift cards
+  uncard <number>                        stop a gift card from working
   backup                                 copy the databases into backups/ while the server runs
   help"""
 
@@ -6863,13 +7081,77 @@ def cmd_aim(args, actor):
     return "\n".join(gather("aim", aim_rows)) or "no far shots at players yet"
 
 
-def ask_rows():
-    """Newest first: a GM in chat sees only the first ten rows. A line keeps its text in a chat line's length."""
-    return [f"{time.strftime('%m-%d %H:%M', time.localtime(when))} {name}: {text}" for when, name, text in reversed(list(SERVICE))]
+def on_gate(kind, local, default=None, **fields):
+    """Run something where characters.db is: asks the gate when this is the login server."""
+    if ROLE != "login":
+        return local(**fields)
+    gate = next(iter(LINKS), None)
+    return ask(gate, kind, default, **fields) if gate else default
+
+
+def sees_all(actor):
+    """May this actor see complaints about GMs? The console and admin.py, and admins in chat."""
+    return not actor.startswith("gm ") or ACCOUNTS.role(actor[3:]) == "admin"
+
+
+def number(text):
+    return int(text) if re.fullmatch(r"[0-9]{1,9}", text) else 0
+
+
+def asks_here(n, admin):
+    return QUESTIONS.show(n, admin) if n else QUESTIONS.rows(admin)
+
+
+def answer_here(n, text, admin):
+    """Save the answer and tell the player's client: it says so in chat and loads the list if the window is open."""
+    cid = QUESTIONS.answer(n, text, admin)
+    if cid is None:
+        return False
+    with ONLINE_LOCK:
+        target = next((s for s in ONLINE.values() if s.character and s.character["id"] == cid), None)
+    if target:  # ReportAskResponse (21,21535): it reads no fields
+        target.outbox.append(Message(21, 21535, flags=MSG_MULTI1, multi=0))
+        target.outbox_ready.set()
+    return True
 
 
 def cmd_asks(args, actor):
-    return "\n".join(gather("asks", ask_rows)) or "no messages to the staff"
+    n = number(args[0].lstrip("#")) if args else 0
+    if args and not n:
+        return "usage: asks [number]"
+    rows = on_gate("asks", asks_here, n=n, admin=sees_all(actor))
+    return "\n".join(rows) if rows else f"no question {n}" if n else "no questions without an answer"
+
+
+def cmd_answer(args, actor):
+    n, text = number(args[0].lstrip("#")) if args else 0, clean_line(" ".join(args[1:]), QUESTIONS.TEXT_MAX)
+    if not n or not text:
+        return "usage: answer <number> <text>"
+    return f"answered question {n}" if on_gate("answer", answer_here, n=n, text=text, admin=sees_all(actor)) else f"no question {n}"
+
+
+def cmd_card(args, actor):
+    what, amount, uses = (args + ["", "", "1"][len(args):])[:3] if len(args) in (2, 3) else ("", "", "")
+    what, amount, uses = what.lower(), number(amount), number(uses)
+    if (what not in ("crystal", "credit", "package") or not 1 <= uses <= GiftCards.USES_MAX
+            or not (package(amount) if what == "package" else 1 <= amount <= GiftCards.AMOUNT_MAX)):
+        return ("usage: card <crystal|credit> <amount> [uses], or card package <id> [uses]\npackages: "
+                + ", ".join(f"{p[0]} {p[1]}" for p in PACKAGES))
+    made = on_gate("card", GIFT_CARDS.make, what=what, amount=amount, uses=uses, by=actor[:60])
+    if not made:
+        return "the hall server does not answer"
+    return f"gift card #{made[0]}: {GiftCards.what(what, amount)}, {uses} use(s). The code is shown only now:\n{made[1]}"
+
+
+def cmd_cards(args, actor):
+    return "\n".join(on_gate("cards", GIFT_CARDS.rows, [])) or "no gift cards"
+
+
+def cmd_uncard(args, actor):
+    n = number(args[0].lstrip("#")) if len(args) == 1 else 0
+    if not n:
+        return "usage: uncard <number>"
+    return f"gift card {n} no longer works" if on_gate("uncard", GIFT_CARDS.delete, n=n) else f"no gift card {n}"
 
 
 def cmd_kick(args, actor):
@@ -7089,7 +7371,8 @@ def cmd_role(args, actor):
 
 ADMIN_COMMANDS = {"who": cmd_who, "matches": cmd_matches, "aim": cmd_aim, "kick": cmd_kick, "ban": cmd_ban, "unban": cmd_unban,
                   "ipban": cmd_ipban, "unipban": cmd_unipban, "bans": cmd_bans, "role": cmd_role, "backup": cmd_backup, "notice": cmd_notice,
-                  "goto": cmd_goto, "unbattle": cmd_unbattle, "tell": cmd_tell, "asks": cmd_asks, "mute": cmd_mute, "title": cmd_title,
+                  "goto": cmd_goto, "unbattle": cmd_unbattle, "tell": cmd_tell, "asks": cmd_asks, "answer": cmd_answer,
+                  "card": cmd_card, "cards": cmd_cards, "uncard": cmd_uncard, "mute": cmd_mute, "title": cmd_title,
                   "unmute": cmd_unmute, "help": lambda args, actor: ADMIN_HELP}
 
 

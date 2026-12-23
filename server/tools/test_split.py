@@ -267,7 +267,11 @@ async def scenario():
     gina.send(ls.Message(21, 21003, body=ls.wstr("help me")))
     await asyncio.wait_for(gina.recv(), 5)
     reply = await asyncio.to_thread(admin, "asks")
-    check("login lists messages to the staff from the gate", reply.strip().endswith("gina: help me"), reply)
+    check("login lists messages to the staff from the gate", reply.strip().endswith("gina [Help]: help me"), reply)
+    replies = [(await asyncio.to_thread(admin, line)).strip() for line in ("answer 1 hello", "asks", "card crystal 5", "cards", "uncard 1")]
+    check("login answers questions and makes gift cards on the gate", replies[0] == "answered question 1"
+          and replies[1].startswith("no questions") and "#1: 5 Crystal" in replies[2] and "used 0 of 1" in replies[3]
+          and replies[4] == "gift card 1 no longer works", str(replies))
     gina.close()
     reply = await asyncio.to_thread(admin, "backup")
     check("backup copies both databases", "accounts.db ->" in reply and "characters.db ->" in reply, reply)

@@ -197,7 +197,12 @@ python server/tools/admin.py who
 | `goto <account> <x> <y> <z>` | Move a player's robot in battle, for someone stuck |
 | `unbattle <account> [reason]` | Take a player out of their battle: they see the Record window and go back to the lobby, still online |
 | `tell <character> <text>` | A private line from Server to one player |
-| `asks` | The last 50 messages players sent to the staff (the battle chat box's Service tab), newest first |
+| `asks [number]` | Players' questions that have no answer yet, or all of one question |
+| `answer <number> <text>` | Answer a question. The player is told in chat and reads it in the question window |
+| `card <crystal\|credit> <amount> [uses]` | Make a gift card code. Each account can use a card once; `uses` is how many accounts can (default 1) |
+| `card package <id> [uses]` | The same, with a shop package (`card package` lists the ids) |
+| `cards` | List the gift cards |
+| `uncard <number>` | Stop a gift card from working |
 | `mute <character> <time>` | No chat for a while; time like `30m`, `12h`, `7d`. `!` commands still work |
 | `unmute <character>` | |
 | `ban <account> [time] [reason]` | Ban and kick. Time like `30m`, `12h`, `7d`, `2w`; without it the ban is permanent |
@@ -214,11 +219,15 @@ The hall's scrolling announcements are in `announcements.txt` next to the databa
 made on first start, and changes show the next time a player opens the hall.
 
 A player with the role `gm` or `admin` can also type commands in game chat, starting with `!`, like `!kick bob`. A `gm` can
-use `who`, `matches`, `aim`, `kick`, `goto`, `unbattle`, `tell`, `asks`, `mute`, `unmute`, `ban`, `unban` and `bans`. An `admin` can also use `ipban`, `unipban`, `role`, `backup` and `notice`.
+use `who`, `matches`, `aim`, `kick`, `goto`, `unbattle`, `tell`, `asks`, `answer`, `mute`, `unmute`, `ban`, `unban` and `bans`. An `admin` can also use `ipban`, `unipban`, `role`, `backup`, `notice`, `title`, `card`, `cards` and `uncard`.
 The reply comes as a private message from Server, and the command goes in `admin.log`.
 
-What a player writes in the battle chat box's Service tab goes to every `gm` and `admin` online as a private message
-starting with `[Service]`. Whisper the player to answer. `asks` shows the ones you missed since the server started.
+Players write to the staff in the question window (the Service button in the lobby, the GM button in the battle chat box).
+Their questions go to every `gm` and `admin` online as a private message starting with `[Service #<number>]`, and stay in
+`asks` until someone uses `answer`. Complaints about a GM only show for admins. Players never see who answered.
+
+Gift card codes are typed in the shop, the warehouse or the lobby. A code is shown once, when it is made: the server keeps
+only its hash.
 
 The client also has its own GM commands starting with `/`, and the server turns them on for `gm` and `admin` characters
 at their next login: `/kick <character> <number>` works like `!kick`, `/announce` and `/say` like `!notice`, `/banchat

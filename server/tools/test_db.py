@@ -25,7 +25,7 @@ import db  # noqa: E402
 
 MARIADB = {k: os.environ.get(f"MW_TEST_{k}_DB", "") for k in ("ACCOUNTS", "CHARACTERS")}
 TABLES = {"ACCOUNTS": ("bans", "accounts"),
-          "CHARACTERS": ("division_members", "divisions", "reports", "event_log", "texts", "contacts", "talents",
+          "CHARACTERS": ("gift_card_uses", "gift_cards", "questions", "division_members", "divisions", "reports", "event_log", "texts", "contacts", "talents",
                          "items", "stats", "characters")}
 for kind, url in MARIADB.items():
     os.environ.pop(f"MW_{kind}_DB", None)  # never the real ones

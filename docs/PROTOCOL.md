@@ -47,6 +47,7 @@
   - [GS\_UpdateItemFlyweight](#m-24-24002) `(24,24002)`
   - [GS\_RequestAllGoodsFlyweight](#m-24-24008) `(24,24008)`
   - [GS\_RequestGoodsFlyweight](#m-24-24009) `(24,24009)`
+  - [GS\_ActivePresentCard](#m-24-24023) `(24,24023)`
   - [GS\_RequestBuyGoods](#m-24-24021) `(24,24021)`
   - [GS\_RequestMyGoods](#m-24-24011) `(24,24011)`
   - [GS\_RequestActiveGoods](#m-24-24015) `(24,24015)`
@@ -155,6 +156,9 @@
   - [whisper](#m-21-21051) `(21,21051)`
   - [chat channel](#m-21-21004) `(21,21004)`
   - [message to the staff](#m-21-21003) `(21,21003)`
+  - [request\_AddPlayerAsk](#m-21-21529) `(21,21529)`
+  - [request\_GetLastMonthPlayerAskByCharacterID](#m-21-21533) `(21,21533)`
+  - [ReportAskResponse](#m-21-21535) `(21,21535)`
   - [local chat](#m-21-21052) `(21,21052)`
   - [CHAT\_GetFriendListFormDB](#m-21-21522) `(21,21522)`
   - [CHAT\_AddFriendListFormDB](#m-21-21524) `(21,21524)`
@@ -732,6 +736,13 @@ Request: `u32 goods id`. Reply: one goods record.
 ```text
 goods record = str name | u32 item id | u8 | str | str | u8 | u32 | u32 | u32 picture id | u32
 ```
+
+<a name="m-24-24023"></a>
+#### GS\_ActivePresentCard `(24,24023)`
+
+*C→S · partial*
+
+A gift card's code, typed in the shop, the warehouse or the lobby ("Please enter the gift card."). Read from Game.dll 2026-12-23. Request: `u32 character id | str code`. Reply on result 0: `str`, shown under "Gift card exchange success.". Error texts: 54001 no such card, 54002 used, 54003 deleted, 54005 once per account, 54006 bound to an account, 54007 nothing on it, 59999 unknown.
 
 <a name="m-24-24021"></a>
 #### GS\_RequestBuyGoods `(24,24021)`
@@ -1901,7 +1912,34 @@ Channel 5 is the battle box's Country tab, shown from (21,21204) as [Country]. I
 str text
 ```
 
-The battle box's Service tab, channel 7 of ChatManager::SendMessage. Read from Game.dll 2026-12-23. The client refuses to send the same text twice in a row. The emulator shows it to online GMs as a whisper, (21,21200), from the player.
+Typed in the battle chat box on channel 7 of ChatManager::SendMessage, which a keyboard shortcut picks (the box's GM button opens the question window instead, (21,21529)). Read from Game.dll 2026-12-23. The client refuses to send the same text twice in a row. The emulator puts it in the same list as the question window.
+
+<a name="m-21-21529"></a>
+#### request\_AddPlayerAsk `(21,21529)`
+
+*C→S · partial*
+
+The question window (dialog 0x81, CGMAskUI), opened with the lobby's Service button and the battle chat box's GM button. Read from Game.dll 2026-12-23. Request: `u32 character id | u32 number of the question it goes on from, else 0 | u8 kind | str text`, kind 1 Seek Help, 2 BUG Submit, 3 Report, 4 Complaint GM. The reply has no body; on result 0 the client asks for the list. It sends nothing while five questions wait for an answer.
+
+<a name="m-21-21533"></a>
+#### request\_GetLastMonthPlayerAskByCharacterID `(21,21533)`
+
+*C→S · partial*
+
+Request: `u32 character id | u32 rows to skip (0) | u32 rows (10)`. Reply, read at 0x103893f0:
+
+```text
+u32 count | count x ( u32 number | u32 | u8 kind | u32 | str | u32 | str GM name | str question | str answer | u8 state | str time asked | str time answered )
+```
+
+State 1 is waiting, 2 answered. The answer is shown as "GM [name] response:"; the emulator always says Staff there.
+
+<a name="m-21-21535"></a>
+#### ReportAskResponse `(21,21535)`
+
+*S→C · partial*
+
+No fields. The client says "GM has answered your question" in chat and asks for the list again when the question window is open.
 
 <a name="m-21-21052"></a>
 #### local chat `(21,21052)`

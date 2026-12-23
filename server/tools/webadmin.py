@@ -52,7 +52,9 @@ PAGE = string.Template(STYLE + """<title>MarsWar admin</title>
 <p class=note>$note</p>
 <h2>Online</h2><pre>$who</pre>
 <h2>Matches</h2><pre>$matches</pre>
-<h2>Messages to the staff</h2><pre>$asks</pre>
+<h2>Questions without an answer</h2><pre>$asks</pre>
+<form method=post action=/do><input type=hidden name=csrf value="$csrf"><input type=hidden name=action value=answer>
+<input name=number placeholder=number required><input name=reason placeholder=answer required><input type=submit value=Answer></form>
 <h2>Bans</h2><pre>$bans</pre>
 <h2>Actions</h2>
 <form method=post action=/do><input type=hidden name=csrf value="$csrf"><input type=hidden name=action value=kick>
@@ -97,6 +99,13 @@ def reason(form):
     return " ".join("".join(c for c in form.get("reason", "") if c.isprintable()).split())[:200]
 
 
+def number(form):
+    value = form.get("number", "").strip().lstrip("#")
+    if not re.fullmatch(r"[0-9]{1,9}", value):
+        raise ValueError("bad number")
+    return value
+
+
 ACTIONS = {  # action name in the form -> the admin command it sends
     "kick": lambda f: f"kick {account(f)}",
     "ban": lambda f: f"ban {account(f)} {duration(f)} {reason(f)}",
@@ -104,6 +113,7 @@ ACTIONS = {  # action name in the form -> the admin command it sends
     "ipban": lambda f: f"ipban {network(f)} {duration(f)} {reason(f)}",
     "unipban": lambda f: f"unipban {network(f)}",
     "backup": lambda f: "backup",
+    "answer": lambda f: f"answer {number(f)} {reason(f)}",
     "notice": lambda f: f"notice {reason(f)}",
 }
 

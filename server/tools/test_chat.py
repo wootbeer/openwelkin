@@ -444,14 +444,21 @@ async def scenario():
         pass
     say(hal, "a player\r\n is stuck\x07", 21003)
     check("a message to the staff reaches a GM, who can whisper back",
-          await heard(gail) == (21200, hal_id, "hal", "[Service] a player is stuck"))
+          await heard(gail) == (21200, hal_id, "hal", "[Service #1] a player is stuck"))
     check("the player hears it was sent", await heard(hal) == (21200, 0, "Server", "Your message was sent to the staff"))
     check("other players do not see it", await heard(cara, 0.3) is None)
     await asyncio.sleep(ls.CHAT_EVERY + 0.1)
     say(hal, "again", 21003)
     check("messages to the staff are limited", (await heard(hal))[3].startswith("Wait ") and await heard(gail, 0.3) is None)
     say(gail, "!asks", 21003)
-    check("a GM can list them", (await heard(gail))[3].endswith(" hal: a player is stuck"))
+    check("a GM can list them", (await heard(gail))[3].endswith(" hal [Help]: a player is stuck"))
+    ts.admin("answer 1 Use /stuck")
+    told = await asyncio.wait_for(hal.recv(), 3)
+    while told.type != 21535:
+        told = await asyncio.wait_for(hal.recv(), 3)
+    check("the player's client is told of the answer", told.body == b"")
+    r = await hal.request(21, 21533, struct.pack("<III", hal_id, 0, 10))
+    check("and can read it", r.result == 0 and ls.wstr("Use /stuck") in r.body)
     await asyncio.sleep(ls.CHAT_EVERY + 0.1)
     say(hal, "!asks", 21003)
     check("a player can not", await heard(hal) == (21200, 0, "Server", "not allowed"))
