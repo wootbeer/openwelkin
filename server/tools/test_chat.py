@@ -281,10 +281,17 @@ async def scenario():
     check("nothing to forget", (await amy.request(14, 14045, struct.pack("<I", amy_id))).result == 14005)
     check("not another character's", (await ben.request(14, 14045, struct.pack("<I", amy_id))).result != 0)
 
+    # --- the shop, for yourself and as a gift ---
+    def buying(cid, goods, receiver=""):
+        return struct.pack("<I", cid) + ls.wstr(receiver) + struct.pack("<BI", 1, goods)
+
+    r = await amy.request(24, 24021, buying(amy_id, 1, "ben"))
+    check("no gift from a character with no rank (test_login.py has the rest)", r.result == 24012)
+
     # --- equipping (Warehouse drag and drop) ---
     gid = min(range(1, len(ls.SHOP) + 1), key=lambda g: max(ls.SHOP[g - 1][1], ls.SHOP[g - 1][2]))
     item = ls.SHOP[gid - 1][0]
-    check("bought", (await amy.request(24, 24021, struct.pack("<IBBI", amy_id, 0, 0, gid))).result == 0)
+    check("bought", (await amy.request(24, 24021, buying(amy_id, gid))).result == 0)
     r = await amy.request(24, 24011, struct.pack("<IBII", amy_id, 2, 1, 10000))
     n = struct.unpack_from("<I", r.body, len(r.body) - 8)[0]  # the instance id of the last bought, not activated
 

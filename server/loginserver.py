@@ -886,20 +886,23 @@ class Store:
                     touched.add(f"{k}_{p}")
             self.mark_dirty(cid, stats=touched)
 
-    def buy(self, cid, item, field, price):
-        """Charge price from stats[field] and add item (or a list of items) to the character's items. False if not
-        enough."""
+    def buy(self, cid, item, field, price, to=None):
+        """Charge price from stats[field] and add item (or a list of items) to the character's items, or to those of
+        character `to` (a gift). False if not enough."""
         with self.lock:
             c = self.by_id(cid)
-            if not c:
+            owner = c if to is None else self.by_id(to)
+            if not c or not owner:
                 return False
             st = c.setdefault("stats", {})
             have = st.get(field, START_MONEY if field == "money" else START_POINTS)
             if price < 0 or have < price:
                 return False
             st[field] = have - price
-            c.setdefault("items", []).extend(item if isinstance(item, list) else [item])
+            owner.setdefault("items", []).extend(item if isinstance(item, list) else [item])
             self.mark_dirty(cid)
+            if to is not None:
+                self.mark_dirty(to)
             self.save()
             return True
 
@@ -1609,6 +1612,7 @@ ACCOUNTS = Accounts()
 BANS = Bans()
 ONLINE = {}  # account -> its gate Session; one per account, a second login closes the first
 MAX_CONTACTS = 100  # entries on a friend or block list
+GIFT_RANK, GIFT_ITEMS = 1, 200  # the rank it takes to give, and items past which a character gets no more gifts
 # in-use slots sent with 24006: the hall Warehouse (dialog 109) has 10 "Equipped PlugIn" cells, controls 17..26;
 # CWareHouseUI::RefreshItemInUse puts slot i on control 16 + i, so a higher slot would land on other controls
 IN_USE_SLOTS = 10
@@ -1905,7 +1909,8 @@ class Session:
 
     def on_active_character(self, msg):
         # CS_Active_Character (13,13006) = create character. Request (CCreateCharacterUI::ClickConfirm): str name | str
-        # (empty) | u32 nation (Choose Nation screen: FEDERAL / ALLIANCE) | u32 0 | u8 0 | u32 gender (1 or 2). The
+        # (empty) | u8 nation (Choose Nation screen: FEDERAL / ALLIANCE) | 8 bytes 0 | u32 gender (1 or 2). The nation
+        # and three of the zeros are read here as one u32. The
         # empty string's length byte is kept as "gender" and the nation as "model" (names from before this was known).
         # Reply read by CS_Active_Character_Observer (0x10401000): u32 new character id; client then re-requests the list.
         if self.account is None or len(STORE.characters(self.account)) >= MAX_CHARACTERS:
@@ -2710,22 +2715,42 @@ class Session:
         return self.account is not None and STORE.find(self.account, cid) is not None
 
     def on_buy(self, msg):
-        # GS_RequestBuyGoods (24,24021), request: u32 character id | u8 | u8 | u32 goods id. The reply has no body:
-        # result 0 = bought (the client then re-reads money 24019 and items 24006), otherwise the client shows
-        # the error text for that result code.
-        if len(msg.body) < 10:
+        # GS_RequestBuyGoods (24,24021), request (sender 0x106adb10): u32 character id | str receiver (empty: for
+        # yourself; else the name typed in the buy window, a gift) | u8 1 Crystal, 2 Credit | u32 goods id. The reply
+        # has no body: result 0 = bought (the client then re-reads money 24019 and items 24006), otherwise the client
+        # shows the error text for that result code.
+        try:
+            cid = struct.unpack_from("<I", msg.body)[0]
+            receiver, off = read_wstr(msg.body, 4)
+            currency, gid = struct.unpack_from("<BI", msg.body, off)
+        except (struct.error, ValueError):
             return self.reply(msg, b"", result=ERR_PROTOCOL)
-        cid, a, b, gid = struct.unpack_from("<IBBI", msg.body)
         if not self.own_character(cid) or not 1 <= gid <= len(SHOP):
             log(f"{self.addr} buy refused: cid={cid} goods={gid}")
             return self.reply(msg, b"", result=24004)  # "Such items do not exist."
         pid, crystal, credit, days = SHOP[gid - 1]
         field, price = ("money", crystal) if crystal >= 0 else ("points", credit)
-        ok = STORE.buy(cid, {"goods": gid, "item": pid, "days": days, "expires": 0, "active": False}, field, price)
-        log(f"{self.addr} buy cid={cid} goods={gid} item={pid} {field}-{price} flags={a},{b} -> {'ok' if ok else 'refused'}")
+        to = None
+        if receiver:
+            to = STORE.id_of_name(receiver)
+            error = gift_error(cid, to)
+            if error:
+                log(f"{self.addr} gift refused: cid={cid} to={receiver[:32]!r} goods={gid} ({error})")
+                return self.reply(msg, b"", result=error)
+            to = None if to == cid else to
+        ok = STORE.buy(cid, {"goods": gid, "item": pid, "days": days, "expires": 0, "active": False}, field, price, to)
+        log(f"{self.addr} buy cid={cid} goods={gid} item={pid} {field}-{price} currency={currency}"
+            f"{'' if to is None else f' for cid={to}'} -> {'ok' if ok else 'refused'}")
         if ok:
             unit = "Crystal" if field == "money" else "Credit"
-            STORE.add_log(cid, f"Bought {PRODUCTS.get(pid, {}).get('name', pid)} for {price} {unit}")
+            what = PRODUCTS.get(pid, {}).get("name", pid)
+            if to is None:
+                STORE.add_log(cid, f"Bought {what} for {price} {unit}")
+            else:
+                me, them = STORE.by_id(cid)["name"], STORE.by_id(to)["name"]
+                STORE.add_log(cid, f"Gave {them} {what} for {price} {unit}")
+                STORE.add_log(to, f"{me} gave you {what}")
+                tell_here(them, f"{me} gave you {what}. It is in your Warehouse.")
         # 24010 "Crystal of your balance is insufficient", 24011 "Your credit is not enough"
         self.reply(msg, b"", result=0 if ok else (24010 if field == "money" else 24011))
 
@@ -5759,6 +5784,22 @@ def nation_of(cid):
     """A character's nation: FEDERAL or ALLIANCE, chosen in the client's Choose Nation screen before creating it."""
     nation = (STORE.by_id(cid) or {}).get("model")
     return nation if nation in NATIONS else 0
+
+
+def gift_error(cid, to):
+    """Why character cid may not give character `to` (None: no such name) something from the shop, or 0. A character
+    with no rank yet gives nothing: new ones start with Crystal, so throwaway ones would feed a main one."""
+    if to is None or STORE.by_id(to) is None:
+        return 24501  # "Do not find the character."
+    if to == cid:
+        return 0
+    if rank_for(STORE.stats(cid).get("honor", 0)) < GIFT_RANK:
+        return 24012  # "Rank is not enough."
+    if cid in STORE.contacts(to, "blocked"):
+        return 24006  # "Such item can not be presented."
+    if len(STORE.items(to)) >= GIFT_ITEMS:
+        return 24009  # "This item reached limit number, unable to buy."
+    return 0
 
 
 def quick_suites_body(cid):

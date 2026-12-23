@@ -73,6 +73,50 @@ for bad, why in [("Alpha\n", "a newline at the end"), ("Server", "the server's o
                  ("__", "only underscores"), ("GM_Admin", "staff words joined"), ("Server1", "a staff word and digits")]:
     ok &= check(f"character name refused: {why}", create(bad) != 0, True)
 ok &= check("a name with a staff word inside another word is fine", create("Modesty"), 0)
+
+
+# the shop's buy window: for yourself, or a gift for the character named (24,24021)
+giver = ls.STORE.id_of_name("Modesty")
+receiver = ls.STORE.create("receiver", "Lucky", gender=0, model=1, state=1, raw="")
+CHEAP = min(range(1, len(ls.SHOP) + 1), key=lambda g: max(ls.SHOP[g - 1][1:3]))
+
+
+def buy(name, cid=giver, cut=0):
+    body = struct.pack("<I", cid) + ls.wstr(name) + struct.pack("<BI", 1, CHEAP)
+    s.handle(ls.Message(24, 24021, token=1, flags=ls.MSG_REQUEST, body=body[:len(body) - cut]))
+    return s.sent[-1].result
+
+
+def shop_state():
+    return [(len(ls.STORE.items(c)), dict(ls.STORE.stats(c))) for c in (giver, receiver)]
+
+
+ok &= check("bought for yourself", (buy(""), len(ls.STORE.items(giver))), (0, 1))
+ls.STORE.by_id(giver)["stats"]["honor"] = 0
+before = shop_state()
+ok &= check("gift: not from a character with no rank", buy("Lucky"), 24012)
+ls.STORE.by_id(giver)["stats"]["honor"] = 1_000_000
+before[0][1]["honor"] = 1_000_000
+ok &= check("gift: nobody by that name", [buy(n) for n in ("Nobody", "x' OR 1=1 --", "a" * 100, "\n")], [24501] * 4)
+ls.STORE.set_contact(receiver, "blocked", giver, True)
+ok &= check("gift: not to someone who blocked you", buy("Lucky"), 24006)
+ls.STORE.set_contact(receiver, "blocked", giver, False)
+limit, ls.GIFT_ITEMS = ls.GIFT_ITEMS, 0
+ok &= check("gift: not to a full warehouse", buy("Lucky"), 24009)
+ls.GIFT_ITEMS = limit
+ok &= check("gift: not with another character's money", buy("Modesty", cid=receiver), 24004)
+ok &= check("gift: a request cut short", [buy("Lucky", cut=n) for n in (2, 5, 9)], [ls.ERR_PROTOCOL] * 3)
+ok &= check("gift: nothing moved and nothing was paid", shop_state(), before)
+ok &= check("gift: given, whatever the case of the name", buy("LUCKY"), 0)
+after = shop_state()
+_, crystal, credit, _ = ls.SHOP[CHEAP - 1]
+field, price = ("money", crystal) if crystal >= 0 else ("points", credit)
+ok &= check("gift: the other one has it", (after[0][0], after[1][0]), (before[0][0], before[1][0] + 1))
+ok &= check("gift: only the giver paid", (before[0][1][field] - after[0][1][field], after[1][1]), (price, before[1][1]))
+ok &= check("gift: both event logs have it", (ls.STORE.by_id(giver)["log"][-1][2].startswith("Gave Lucky "),
+                                              ls.STORE.by_id(receiver)["log"][-1][2].startswith("Modesty gave you ")), (True, True))
+ls.STORE.by_id(giver)["stats"][field] = price - 1
+ok &= check("gift: not without the money", (buy("Lucky") != 0, len(ls.STORE.items(receiver))), (True, after[1][0]))
 ok &= check("a plain name is fine", create("Alpha_2"), 0)
 ok &= check("so is one in another script", create("\u5c0f\u660e"), 0)
 ok &= check("a name taken in another case refused", create("ALPHA_2"), 13002)

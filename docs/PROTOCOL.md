@@ -737,10 +737,10 @@ goods record = str name | u32 item id | u8 | str | str | u8 | u32 | u32 | u32 pi
 *C→S · verified*
 
 ```text
-u32 character id | u8 | u8 | u32 goods id
+u32 character id | str receiver | u8 1 Crystal, 2 Credit | u32 goods id
 ```
 
-The reply has no body. Result 0 = bought; the client then asks for money (24019) and items again. Any other result shows that error text.
+The receiver is empty when you buy for yourself; the buy window can also take another character's name, a gift (read from Game.dll 0x106adb10, not tried in game). The reply has no body. Result 0 = bought; the client then asks for money (24019) and items again. Any other result shows that error text.
 
 <a name="m-24-24011"></a>
 #### GS\_RequestMyGoods `(24,24011)`

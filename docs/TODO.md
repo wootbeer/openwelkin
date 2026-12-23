@@ -230,6 +230,15 @@ reply layout, and answer with real data.
       after a server restart, blocked lines stop. Not known: what the list's state value means (the server sends 1 for online)
 
 ## Shop / items / money
+- [x] Gifts, 2026-12-23, offline: the buy window can take another character's name (24,24021: the byte after the
+      character id is a string, the receiver), which the server read as two u8, so every gift was refused. Now the
+      giver pays and the item lands in the other's warehouse; both event logs say so and the receiver gets a line
+      from Server when online. The giver needs a rank (new characters start with Crystal, throwaway ones would feed a
+      main one), not to be blocked by the receiver, and the receiver at most 200 items (gift_error;
+      tools/test_login.py). Not tried in game: how to switch the window to gift mode (CBuyGoodsUI +0xf40, not 1)
+- [x] Every hall request the server handles compared with what Game.dll sends, 2026-12-23, offline: tools/senders.py
+      lists the fields of a request in order. Only gifts were read wrong. Not found by the tool, so not compared:
+      17008, 18021, 13041, 21004, 21030, 21031, 21032, 21051, 21052, 21063 (most are known from the game or read by hand)
 - [x] (24,24006) GS_UpdateItemInUse
 - [x] (24,24008) GS_RequestAllGoodsFlyweight
 - [x] (24,24010) GS_UpdateGoodsInSell
