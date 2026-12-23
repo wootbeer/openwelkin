@@ -29,6 +29,7 @@ ls.login_throttled = lambda ip, failed=False: False
 acct = "fuzzacct"
 cid = ls.STORE.create(acct, "Fuzzer", gender=1, model=1, state=1, raw="")
 # ...who leads a division with an officer in it, so the division handlers get past "who are you"
+ls.STORE.by_id(cid).setdefault("stats", {})["honor"] = 1_000_000  # a rank, which gifts and the market ask for
 mate = ls.STORE.create("fuzzmate", "Fuzzmate", gender=1, model=1, state=1, raw="")
 did = ls.DIVISIONS.create(cid, "Fuzz Corps", "FZZC", 0, 0)[0]
 ls.DIVISIONS.join(mate, did, 0)
@@ -60,6 +61,8 @@ def bodies(rng):
     yield struct.pack("<IIHBI", cid, mate, rng.choice((0, 4, 6, 7, 0xFFFF)), 3, did)  # appoint
     yield struct.pack("<II", cid, rng.choice((cid, mate, 0)))                          # remove a title
     yield struct.pack("<BI", 3, did)                                                  # list titles
+    yield struct.pack("<IBII", cid, rng.choice((1, 2)), rng.choice((10, 500, 0, 0xFFFFFFFF)), rng.choice((1, 50, 0xFFFFFFFF)))  # market order
+    yield struct.pack("<IBI", cid, rng.choice((1, 2)), rng.randint(1, 3))              # close one
     yield rng.randbytes(5000)
 
 

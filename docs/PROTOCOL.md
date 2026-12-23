@@ -48,6 +48,14 @@
   - [GS\_RequestAllGoodsFlyweight](#m-24-24008) `(24,24008)`
   - [GS\_RequestGoodsFlyweight](#m-24-24009) `(24,24009)`
   - [GS\_ActivePresentCard](#m-24-24023) `(24,24023)`
+  - [AddSellOrBuyOrder](#m-36-36001) `(36,36001)`
+  - [CancelSellOrBuyOrder](#m-36-36002) `(36,36002)`
+  - [GetCurSellOrBuyOrder](#m-36-36003) `(36,36003)`
+  - [GetLastMonthSellOrBuyBargainLog](#m-36-36005) `(36,36005)`
+  - [GetTop5UnBargainSellOrBuyOrder](#m-36-36006) `(36,36006)`
+  - [ReportOrderBargain](#m-36-36007) `(36,36007)`
+  - [GetBargaionStatOneDayInfo](#m-36-36008) `(36,36008)`
+  - [GetLastBargaionMoneyPrice](#m-36-36010) `(36,36010)`
   - [GS\_RequestBuyGoods](#m-24-24021) `(24,24021)`
   - [GS\_RequestMyGoods](#m-24-24011) `(24,24011)`
   - [GS\_RequestActiveGoods](#m-24-24015) `(24,24015)`
@@ -743,6 +751,82 @@ goods record = str name | u32 item id | u8 | str | str | u8 | u32 | u32 | u32 pi
 *C→S · partial*
 
 A gift card's code, typed in the shop, the warehouse or the lobby ("Please enter the gift card."). Read from Game.dll 2026-12-23. Request: `u32 character id | str code`. Reply on result 0: `str`, shown under "Gift card exchange success.". Error texts: 54001 no such card, 54002 used, 54003 deleted, 54005 once per account, 54006 bound to an account, 54007 nothing on it, 59999 unknown.
+
+<a name="m-36-36001"></a>
+#### AddSellOrBuyOrder `(36,36001)`
+
+*C→S · partial*
+
+The Market window (dialog 0x6a, CMarketUI): players trade credits for Crystal. All of catalog 36 was read from Game.dll 2026-12-23. Request: `u32 character id | u8 side | u32 credits | u32 Crystal per credit`, side 1 sells credits, 2 buys them; the window takes 1 to 10000 for both numbers. The reply has no body; on result 0 the client asks for the lists and the last price again, else it shows the error text: 36001 a number not between 10 and 10000, 36003 there is an order already.
+
+<a name="m-36-36002"></a>
+#### CancelSellOrBuyOrder `(36,36002)`
+
+*C→S · partial*
+
+Request: `u32 character id | u8 side | u32 order number`. The reply has no body; errors 36004 no such sell order, 36005 no such buy order. On result 0 the client loads both balances and shows "You sold out N credits, and earned N crystal" from the order it had on screen. Nothing else shows that message or loads the balances, so what trades bring stays in the order until the player closes it.
+
+<a name="m-36-36003"></a>
+#### GetCurSellOrBuyOrder `(36,36003)`
+
+*C→S · partial*
+
+My order. Request: `u32 character id | u8 side`. Reply, read at 0x1054d4c0:
+
+```text
+u32 count (0 or 1) | count x ( u32 order number | u32 credits asked | u32 price | u32 credits in the order | u32 Crystal in the order | str | str )
+```
+
+A sell order starts with its credits and no Crystal, a buy order with credits x price Crystal and no credits.
+
+<a name="m-36-36005"></a>
+#### GetLastMonthSellOrBuyBargainLog `(36,36005)`
+
+*C→S · partial*
+
+My trades. Request: `u32 character id | u32 first row, from 1 | u32 rows (50)`. Reply, read at 0x10552a70:
+
+```text
+u32 rows in all | u32 count | count x ( u32 number | u32 credits | u32 price | u32 total | u8 side | str date )
+```
+
+<a name="m-36-36006"></a>
+#### GetTop5UnBargainSellOrBuyOrder `(36,36006)`
+
+*C→S · partial*
+
+The best orders. Request: `u8 side`. Reply, read at 0x1054fda0, five rows at most:
+
+```text
+u32 count | count x ( u32 order number | u32 credits | u32 price | str | str )
+```
+
+<a name="m-36-36007"></a>
+#### ReportOrderBargain `(36,36007)`
+
+*S→C · partial*
+
+`u8 side` of the player's order that traded. The client asks for the lists and the last price again.
+
+<a name="m-36-36008"></a>
+#### GetBargaionStatOneDayInfo `(36,36008)`
+
+*C→S · partial*
+
+The price curve of a day; (36,36009) is the same for a month. No fields. Reply, read at 0x10551ad0:
+
+```text
+u32 count | count x ( u32 | u32 | u32 | u32 | str "YYYY-MM-DD hh:mm:ss" )
+```
+
+The window draws the 2nd and the 4th number. That they are credits and price is a guess. It writes the day at 00:00:00, and in the month curve the month at day 01.
+
+<a name="m-36-36010"></a>
+#### GetLastBargaionMoneyPrice `(36,36010)`
+
+*C→S · partial*
+
+No fields. Reply: `u32`, the price of the last trade.
 
 <a name="m-24-24021"></a>
 #### GS\_RequestBuyGoods `(24,24021)`

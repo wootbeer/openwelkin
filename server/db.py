@@ -82,6 +82,17 @@ CREATE TABLE IF NOT EXISTS gift_cards (
 CREATE TABLE IF NOT EXISTS gift_card_uses (
     card_id INTEGER NOT NULL REFERENCES gift_cards (id), account TEXT NOT NULL,
     character_id INTEGER NOT NULL REFERENCES characters (id), at INTEGER NOT NULL, PRIMARY KEY (card_id, account));
+CREATE TABLE IF NOT EXISTS market_orders (
+    id INTEGER PRIMARY KEY, character_id INTEGER NOT NULL REFERENCES characters (id), side INTEGER NOT NULL,
+    amount INTEGER NOT NULL, price INTEGER NOT NULL, points INTEGER NOT NULL CHECK (points >= 0),
+    money INTEGER NOT NULL CHECK (money >= 0), created INTEGER NOT NULL, UNIQUE (character_id, side));
+CREATE INDEX IF NOT EXISTS market_orders_price ON market_orders (side, price, id);
+CREATE TABLE IF NOT EXISTS market_trades (
+    id INTEGER PRIMARY KEY, at INTEGER NOT NULL, points INTEGER NOT NULL, price INTEGER NOT NULL,
+    seller INTEGER NOT NULL REFERENCES characters (id), buyer INTEGER NOT NULL REFERENCES characters (id));
+CREATE INDEX IF NOT EXISTS market_trades_at ON market_trades (at);
+CREATE INDEX IF NOT EXISTS market_trades_seller ON market_trades (seller, id);
+CREATE INDEX IF NOT EXISTS market_trades_buyer ON market_trades (buyer, id);
 """
 
 
@@ -149,6 +160,16 @@ CREATE TABLE IF NOT EXISTS gift_card_uses (
     card_id BIGINT NOT NULL, account VARCHAR(64) NOT NULL, character_id BIGINT NOT NULL, at BIGINT NOT NULL,
     PRIMARY KEY (card_id, account), FOREIGN KEY (card_id) REFERENCES gift_cards (id),
     FOREIGN KEY (character_id) REFERENCES characters (id))%(t)s;
+CREATE TABLE IF NOT EXISTS market_orders (
+    id BIGINT PRIMARY KEY, character_id BIGINT NOT NULL, side BIGINT NOT NULL, amount BIGINT NOT NULL,
+    price BIGINT NOT NULL, points BIGINT NOT NULL CHECK (points >= 0), money BIGINT NOT NULL CHECK (money >= 0),
+    created BIGINT NOT NULL, UNIQUE KEY market_orders_character (character_id, side),
+    INDEX market_orders_price (side, price, id), FOREIGN KEY (character_id) REFERENCES characters (id))%(t)s;
+CREATE TABLE IF NOT EXISTS market_trades (
+    id BIGINT PRIMARY KEY, at BIGINT NOT NULL, points BIGINT NOT NULL, price BIGINT NOT NULL, seller BIGINT NOT NULL,
+    buyer BIGINT NOT NULL, INDEX market_trades_at (at), INDEX market_trades_seller (seller, id),
+    INDEX market_trades_buyer (buyer, id), FOREIGN KEY (seller) REFERENCES characters (id),
+    FOREIGN KEY (buyer) REFERENCES characters (id))%(t)s;
 """ % {"t": MARIADB_TABLES}
 
 
@@ -601,6 +622,72 @@ def use_gift_card(con, card, account, cid, now):
 
 def delete_gift_card(con, card):
     return con.execute("UPDATE gift_cards SET deleted = 1 WHERE id = ? AND deleted = 0", (card,)).rowcount > 0
+
+
+# The currency exchange. An order keeps the credits (points) and Crystal (money) that belong to it until it is closed.
+SELL, BUY = 1, 2  # the client's numbers
+ORDERS = "SELECT o.id, o.character_id, o.side, o.amount, o.price, o.points, o.money, o.created FROM market_orders o "
+
+
+def market_order(con, cid, side):
+    return con.execute(ORDERS + "WHERE o.character_id = ? AND o.side = ?", (cid, side)).fetchone()
+
+
+def add_market_order(con, cid, side, amount, price, now):
+    """A new order; returns its number (call inside a transaction)."""
+    n = con.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM market_orders").fetchone()[0]
+    con.execute("INSERT INTO market_orders VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (n, cid, side, amount, price, amount if side == SELL else 0, 0 if side == SELL else amount * price, now))
+    return n
+
+
+def set_market_order(con, n, points, money):
+    con.execute("UPDATE market_orders SET points = ?, money = ? WHERE id = ?", (points, money, n))
+
+
+def delete_market_order(con, n):
+    con.execute("DELETE FROM market_orders WHERE id = ?", (n,))
+
+
+def best_market_orders(con, side, most, limit=None, account=""):
+    """Orders of a side that still want to trade, the best price first, then the oldest. With limit only those that
+    cost a taker no more (or pay no less) than that; without the orders of one account."""
+    sql, args = "JOIN characters c ON c.id = o.character_id WHERE o.side = ? AND c.account <> ? AND ", [side, account]
+    sql += "o.points > 0 " if side == SELL else "o.points < o.amount "
+    if limit is not None:
+        sql += "AND o.price <= ? " if side == SELL else "AND o.price >= ? "
+        args.append(limit)
+    sql += "ORDER BY o.price, o.id LIMIT ?" if side == SELL else "ORDER BY o.price DESC, o.id LIMIT ?"
+    return con.execute(ORDERS + sql, (*args, most)).fetchall()
+
+
+def add_market_trade(con, now, points, price, seller, buyer):
+    n = con.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM market_trades").fetchone()[0]
+    con.execute("INSERT INTO market_trades VALUES (?, ?, ?, ?, ?, ?)", (n, now, points, price, seller, buyer))
+
+
+def drop_market_trades(con, before):
+    con.execute("DELETE FROM market_trades WHERE at < ?", (before,))
+
+
+def market_trades_of(con, cid, since, skip, most):
+    """(how many, [(id, at, points, price, seller, buyer)] newest first) of a character's trades."""
+    return (con.execute("SELECT COUNT(*) FROM market_trades WHERE (seller = ? OR buyer = ?) AND at >= ?",
+                        (cid, cid, since)).fetchone()[0],
+            con.execute("SELECT id, at, points, price, seller, buyer FROM market_trades WHERE (seller = ? OR buyer = ?) "
+                        "AND at >= ? ORDER BY id DESC LIMIT ? OFFSET ?", (cid, cid, since, most, skip)).fetchall())
+
+
+def last_market_price(con):
+    row = con.execute("SELECT price FROM market_trades ORDER BY id DESC LIMIT 1").fetchone()
+    return row[0] if row else 0
+
+
+def market_history(con, since, size, offset):
+    """{start of a period of size seconds: (trades, credits, Crystal)}; offset is added to the times first."""
+    return {int(t): (int(n), int(points), int(money)) for t, n, points, money in con.execute(
+        "SELECT (at + ?) - (at + ?) % ? AS t, COUNT(*), SUM(points), SUM(points * price) FROM market_trades "
+        "WHERE at >= ? GROUP BY t", (offset, offset, size, since))}
 
 
 def open_characters(path):

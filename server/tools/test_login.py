@@ -266,6 +266,7 @@ ask_id, other_id = asker.character["id"], other.character["id"]
 
 def req(sess, typ, body, cat=21):
     sess.next_service = sess.next_card = 0
+    sess.tokens = ls.REQ_BURST  # the flood limit has its own test
     sess.handle(ls.Message(cat, typ, token=1, flags=ls.MSG_REQUEST, body=body))
     return sess.sent[-1]
 
@@ -368,5 +369,123 @@ ok &= check("a GM can not make cards", gm("card crystal 5"), "not allowed")
 ls.STORE.con.commit()
 kept = b"".join(open(os.path.join(d, f), "rb").read() for d, _, fs in os.walk(ls.STATE_DIR) for f in fs)
 ok &= check("no code is written to disk", [c.encode() in kept for c in (code, pkg, gone)], [False] * 3)
+
+# --- the currency exchange ---
+SELL, BUY = 1, 2
+traders = []
+for name in ("Seller", "Buyer", "Third2", "Poor"):
+    sess = FakeSession(ip="5.5.7.1")
+    sess.account = "mk" + name.lower()
+    sess.character = ls.STORE.by_id(ls.STORE.create(sess.account, name, gender=1, model=1, state=1, raw=""))
+    sess.cid = sess.character["id"]
+    ls.STORE.by_id(sess.cid).setdefault("stats", {}).update(honor=1_000_000, points=5000, money=1_000_000)
+    ls.ONLINE[sess.account] = sess
+    traders.append(sess)
+a, b, c, poor = traders
+ls.STORE.by_id(poor.cid).setdefault("stats", {}).update(honor=0)
+
+
+def order(sess, side, amount, price, cid=None):
+    sess.next_order = 0
+    return req(sess, 36001, struct.pack("<IBII", cid or sess.cid, side, amount, price), cat=36).result
+
+
+def mine(sess, side, cid=None):
+    r = req(sess, 36003, struct.pack("<IB", cid or sess.cid, side), cat=36)
+    return r.result or (struct.unpack_from("<5I", r.body, 4) if struct.unpack_from("<I", r.body)[0] else None)
+
+
+def close(sess, side, n=None, cid=None):
+    n = n if n is not None else (mine(sess, side) or (0,))[0]
+    return req(sess, 36002, struct.pack("<IBI", cid or sess.cid, side, n), cat=36).result
+
+
+def top(side):
+    r = req(a, 36006, bytes([side]), cat=36).body
+    return [struct.unpack_from("<2I", r, 4 + 14 * i + 4) for i in range(struct.unpack_from("<I", r)[0])]
+
+
+def has(sess):
+    st = ls.STORE.stats(sess.cid)
+    return st["points"], st["money"]
+
+
+def everything():
+    """All credits and Crystal of the traders: in their hands and in their orders."""
+    held = ls.STORE.con.execute("SELECT COALESCE(SUM(points), 0), COALESCE(SUM(money), 0) FROM market_orders").fetchone()
+    return tuple(sum(has(s)[i] for s in traders) + held[i] for i in (0, 1))
+
+
+def pushed(sess):
+    sides = [m.body[0] for m in sess.outbox if m.type == 36007]
+    sess.outbox.clear()
+    return sides
+
+
+start = everything()
+ok &= check("market: empty at first", (mine(a, SELL), top(SELL), top(BUY), req(a, 36010, b"", cat=36).body,
+                                       req(a, 36008, b"", cat=36).body), (None, [], [], bytes(4), bytes(4)))
+ok &= check("refused: amounts, prices and sides out of range",
+            [order(a, *o) for o in ((1, 9, 5), (1, 10001, 5), (1, 10, 0), (1, 10, 10001), (0, 10, 5), (3, 10, 5),
+                                    (1, 0xFFFFFFFF, 5), (2, 0xFFFFFFFF, 0xFFFFFFFF))], [36001] * 8)
+ok &= check("refused: more than you have", (order(a, SELL, 5001, 1), order(a, BUY, 1000, 1001)), (55001, 24010))
+ok &= check("refused: with no rank, or for another's character", (order(poor, SELL, 10, 1), order(a, SELL, 10, 1, cid=b.cid)),
+            (24012, ls.ERR_UNKNOWN))
+ok &= check("refused: cut short", [req(a, t, bytes(n), cat=36).result for t, n in ((36001, 12), (36002, 8), (36003, 4), (36005, 11), (36006, 0))],
+            [ls.ERR_PROTOCOL] * 5)
+ok &= check("nothing moved", (everything(), has(a)), (start, (5000, 1_000_000)))
+ok &= check("sell 100 at 50", (order(a, SELL, 100, 50), has(a), mine(a, SELL)[1:]), (0, (4900, 1_000_000), (100, 50, 100, 0)))
+ok &= check("one order a side", order(a, SELL, 100, 50), 36003)
+ok &= check("nobody reads or closes another's", (mine(b, SELL, cid=a.cid), close(b, SELL, mine(a, SELL)[0], cid=a.cid),
+                                                close(b, SELL, mine(a, SELL)[0])), (ls.ERR_UNKNOWN, ls.ERR_UNKNOWN, 36004))
+ok &= check("a lower bid only waits", (order(b, BUY, 40, 49), top(SELL), top(BUY), pushed(a)), (0, [(100, 50)], [(40, 49)], []))
+ok &= check("closed: the Crystal is back", (close(b, BUY), has(b), close(b, BUY)), (0, (5000, 1_000_000), 36005))
+ok &= check("a higher bid trades at the seller's price", (order(b, BUY, 40, 60), mine(b, BUY)[1:], mine(a, SELL)[1:]),
+            (0, (40, 60, 40, 400), (100, 50, 60, 2000)))
+ok &= check("the seller is told, the lists follow", (pushed(a), top(SELL), top(BUY)), ([SELL], [(60, 50)], []))
+ok &= check("closing pays out: 40 credits for 2000", (close(b, BUY), has(b)), (0, (5040, 998_000)))
+ok &= check("and the seller too, traded or not", (close(a, SELL), has(a), everything()), (0, (4960, 1_002_000), start))
+twin = FakeSession(ip="5.5.7.2")
+twin.account, twin.cid = a.account, ls.STORE.create(a.account, "Selltwin", gender=1, model=1, state=1, raw="")
+ls.STORE.by_id(twin.cid).setdefault("stats", {}).update(honor=1_000_000, points=1000, money=100_000)
+order(a, SELL, 10, 5)
+ok &= check("an account does not trade with itself", (order(twin, BUY, 10, 5), mine(twin, BUY)[3], mine(a, SELL)[3]), (0, 0, 10))
+close(a, SELL), close(twin, BUY)
+order(a, SELL, 10, 7), order(b, SELL, 10, 6)
+ok &= check("the best price goes first", (order(c, BUY, 15, 9), mine(c, BUY)[3:], mine(b, SELL)[3:], mine(a, SELL)[3:]),
+            (0, (15, 135 - 60 - 35), (0, 60), (5, 35)))
+r = req(c, 36005, struct.pack("<3I", c.cid, 1, 50), cat=36).body
+ok &= check("trades are listed, newest first", (struct.unpack_from("<II", r), struct.unpack_from("<3IB", r, 12)), ((2, 2), (5, 7, 35, BUY)))
+ok &= check("a page past the end is empty", req(c, 36005, struct.pack("<3I", c.cid, 0xFFFFFFFF, 0xFFFFFFFF), cat=36).body, struct.pack("<II", 2, 0))
+ls.MARKET.curves.clear()
+day, month = (req(a, t, b"", cat=36).body for t in (36008, 36009))
+ok &= check("curves", (struct.unpack_from("<I", day)[0], struct.unpack_from("<I", month)[0], struct.unpack_from("<4I", month, len(month) - 36)),
+            (24, 30, (3, 55, 2095, 38)))
+ok &= check("the last price", req(a, 36010, b"", cat=36).body, struct.pack("<I", 7))
+kept, add = everything(), ls.db.add_market_trade
+
+
+def broken(*args):
+    raise ls.db.sqlite3.OperationalError("disk full")
+
+
+ls.db.add_market_trade = broken
+before = has(a), has(b), mine(a, SELL), mine(b, SELL)
+close(c, BUY)
+held = has(c)
+ok &= check("a failed save changes nothing", (order(c, BUY, 10, 9), mine(c, BUY), has(c), (has(a), has(b), mine(a, SELL), mine(b, SELL))),
+            (ls.ERR_UNKNOWN, None, held, before))
+ls.db.add_market_trade = add
+rng, good = __import__("random").Random(7), True
+for _ in range(1500):
+    sess, side = rng.choice(traders[:3]), rng.choice((SELL, BUY))
+    if rng.random() < 0.6:
+        order(sess, side, rng.randint(10, 400), rng.randint(1, 60))
+    else:
+        close(sess, side)
+    good = good and everything() == kept and all(min(has(s)) >= 0 for s in traders)
+ok &= check("1500 random orders and closes: nothing made, nothing lost", (good, everything()), (True, start))
+saved = {(cid, k): v for cid, k, v in ls.STORE.con.execute("SELECT character_id, stat, value FROM stats")}
+ok &= check("and the database says the same", [(saved[s.cid, "points"], saved[s.cid, "money"]) for s in traders[:3]], [has(s) for s in traders[:3]])
 print("all ok" if ok else "FAILURES")
 sys.exit(0 if ok else 1)

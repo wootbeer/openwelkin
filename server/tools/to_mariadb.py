@@ -16,7 +16,8 @@ import db  # noqa: E402
 # parents before the tables that point at them
 TABLES = {"accounts": ("accounts", "bans"),
           "characters": ("characters", "stats", "items", "talents", "contacts", "texts", "event_log", "reports",
-                         "divisions", "division_members", "questions", "gift_cards", "gift_card_uses")}
+                         "divisions", "division_members", "questions", "gift_cards", "gift_card_uses",
+                   "market_orders", "market_trades")}
 
 
 def copy(path, url, out=print):

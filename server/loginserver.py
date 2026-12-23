@@ -1641,7 +1641,109 @@ class GiftCards:
             return text, 0
 
 
-QUESTIONS, GIFT_CARDS = Questions(STORE.con), GiftCards(STORE.con)
+class Market:
+    """The currency exchange: players sell credits (points) to each other for Crystal (gate only), in characters.db.
+    An order holds what the player put in, and what trades bring, until the player closes it: the client then shows
+    "You sold out N credits" and loads both balances. So a trade only moves numbers between two orders, and a balance
+    changes only with its own player's order, both in one transaction. Uses STORE.lock."""
+    AMOUNT, PRICE_MAX, TRADES_MAX = (10, 10000), 10000, 1000  # credits in an order, Crystal per credit, trades at once
+    KEEP, PAGE, TOP, CURVE_EVERY = 31 * 86400, 50, 5, 10.0
+    NO_ORDER = {db.SELL: 36004, db.BUY: 36005}  # the client's error texts
+    BAD_AMOUNT, HAVE_ONE, NO_POINTS, NO_CRYSTAL, NO_RANK = 36001, 36003, 55001, 24010, 24012
+
+    def __init__(self, con):
+        self.con, self.curves = con, {}
+
+    def balances(self, cid):
+        st = STORE.by_id(cid).setdefault("stats", {})
+        return st, st.get("points", START_POINTS), st.get("money", START_MONEY)
+
+    def place(self, account, cid, side, amount, price):
+        """(error code or 0, {(character id, side) of other players' orders it traded with})"""
+        if side not in self.NO_ORDER or not self.AMOUNT[0] <= amount <= self.AMOUNT[1] or not 1 <= price <= self.PRICE_MAX:
+            return self.BAD_AMOUNT, set()
+        with STORE.lock:
+            st, points, money = self.balances(cid)
+            if rank_for(st.get("honor", 0)) < GIFT_RANK:  # as for gifts: no new accounts made for their first Crystal
+                return self.NO_RANK, set()
+            try:
+                if db.market_order(self.con, cid, side):
+                    return self.HAVE_ONE, set()
+                if points < amount if side == db.SELL else money < amount * price:
+                    return self.NO_POINTS if side == db.SELL else self.NO_CRYSTAL, set()
+                left = {"points": points - amount} if side == db.SELL else {"money": money - amount * price}
+                STORE.save()  # a new character's row has to be there first
+                with self.con:
+                    db.write_stats(self.con, cid, left)
+                    n = db.add_market_order(self.con, cid, side, amount, price, int(time.time()))
+                    met = self.trade(account, cid, n, side, amount, price)
+            except db.Error as e:
+                log(f"market: order not saved: {e!r}")
+                return ERR_UNKNOWN, set()
+            st.update(left)
+            return 0, met
+
+    def trade(self, account, cid, n, side, amount, price):
+        """Trade a new order with the best ones of the other side, at their price (inside place's transaction)."""
+        now, want, met = int(time.time()), amount, set()
+        points, money = (amount, 0) if side == db.SELL else (0, amount * price)
+        sign = -1 if side == db.SELL else 1  # what a trade does to this order's credits
+        for o, other, oside, oamount, oprice, opoints, omoney, _ in db.best_market_orders(
+                self.con, db.SELL + db.BUY - side, self.TRADES_MAX, price, account):
+            size = min(want, opoints if oside == db.SELL else oamount - opoints)
+            want -= size
+            points, money = points + sign * size, money - sign * size * oprice
+            db.set_market_order(self.con, o, opoints - sign * size, omoney + sign * size * oprice)
+            db.add_market_trade(self.con, now, size, oprice, *((cid, other) if side == db.SELL else (other, cid)))
+            met.add((other, oside))
+            if not want:
+                break
+        if met:
+            db.set_market_order(self.con, n, points, money)
+            db.drop_market_trades(self.con, now - self.KEEP)
+        return met
+
+    def close(self, cid, side, n):
+        """Take an order out, traded or not: what it holds goes to the player. Returns an error code or 0."""
+        with STORE.lock:
+            try:
+                order = db.market_order(self.con, cid, side)
+                if not order or order[0] != n:
+                    return self.NO_ORDER.get(side, 36000)
+                st, points, money = self.balances(cid)
+                back = {"points": points + order[5], "money": money + order[6]}
+                STORE.save()
+                with self.con:
+                    db.write_stats(self.con, cid, back)
+                    db.delete_market_order(self.con, n)
+            except db.Error as e:
+                log(f"market: order not closed: {e!r}")
+                return ERR_UNKNOWN
+            st.update(back)
+            return 0
+
+    def curve(self, size, count):
+        """[(trades, credits, Crystal, average price, time)] for the last count periods of size seconds, the oldest
+        first. A period without trades keeps the price before it; no trades at all: no rows."""
+        with STORE.lock:
+            when, rows = self.curves.get(size, (0, None))
+            if time.monotonic() - when < self.CURVE_EVERY and rows is not None:
+                return rows
+            now = time.time()
+            offset = time.localtime(now).tm_gmtoff
+            last = int(now) + offset - (int(now) + offset) % size
+            first = last - (count - 1) * size
+            found, rows = db.market_history(self.con, first - offset, size, offset), []
+            price = next((money // points for _, (_, points, money) in sorted(found.items())), 0)
+            for t in range(first, last + 1, size) if found else ():
+                n, points, money = found.get(t, (0, 0, 0))
+                price = money // points if points else price
+                rows.append((n, points, money, price, time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t))))
+            self.curves[size] = time.monotonic(), rows
+            return rows
+
+
+QUESTIONS, GIFT_CARDS, MARKET = Questions(STORE.con), GiftCards(STORE.con), Market(STORE.con)
 
 
 def valid_name(name):
@@ -1765,7 +1867,7 @@ MAX_SUITES = 10  # loadout presets per character
 MAX_SUITE_TEXT = 400  # characters in one preset (a name and a few dozen part ids)
 KICK_NOTICE = 1.5  # seconds a kicked player has to see why, before the connection closes
 CHAT_MAX, CHAT_EVERY, CHAT_QUEUE = 200, 0.5, 100  # characters in a line, seconds between a player's lines, lines waiting
-SERVICE_EVERY, CARD_EVERY = 10.0, 2.0  # seconds between a player's messages to the staff, and between gift card tries
+SERVICE_EVERY, CARD_EVERY, ORDER_EVERY = 10.0, 2.0, 1.0  # seconds between a player's messages to the staff, gift card tries, market orders
 NEARBY_MAX = 256  # robots a local chat line may list (on_chat_battle)
 GROUP_CHAT = 21202  # shown as CHATMESSAGEUI_GROUP, "[Division]": the battle group (on_chat_group)
 SQUAD_CHAT = 21203  # shown as CHATMESSAGEUI_DETACHMENT, "[Squadron Team]" (ReceiveChatMessageObserver 0x103884d0)
@@ -1928,7 +2030,7 @@ class Session:
         self.account = None
         self.gm_level = 0  # GM_LEVEL of the account's role when it logged in; the client opens its / commands with it
         self.character, self.next_chat, self.next_contact, self.next_division = None, 0.0, 0.0, 0.0
-        self.next_service, self.next_card = 0.0, 0.0
+        self.next_service, self.next_card, self.next_order = 0.0, 0.0, 0.0
         self.match = None  # (game server, match id) while in a battle: only the game server knows who shares a match
         self.squad = None  # (game server, match id, side, number) while in a battle squad, for squad chat
         self.send_lock = threading.Lock()
@@ -2647,6 +2749,91 @@ class Session:
         for s in staff:
             s.chat_line(21200, name, f"[Service #{n}] {text}"[:CHAT_MAX], cid)
         return True
+
+    # The Market window (dialog 0x6a, CMarketUI): credits for Crystal between players. Read from Game.dll 2026-12-23, not
+    # tried in game. side: 1 sells credits, 2 buys them. All replies without fields make the client ask for its lists.
+    def on_market_order(self, msg):
+        """(36,36001): u32 character id | u8 side | u32 credits | u32 Crystal per credit. The reply has no body."""
+        if len(msg.body) < 13:
+            return self.reply(msg, b"", result=ERR_PROTOCOL)
+        cid, side, amount, price = struct.unpack_from("<IBII", msg.body)
+        now = time.time()
+        if not self.own_character(cid) or now < self.next_order:
+            return self.reply(msg, b"", result=ERR_UNKNOWN)
+        self.next_order = now + ORDER_EVERY
+        error, met = MARKET.place(self.account, cid, side, amount, price)
+        log(f"{self.addr} market order cid={cid} side={side} {amount} at {price} -> {error or f'{len(met)} trades'}")
+        self.reply(msg, b"", result=error)
+        if met:
+            with ONLINE_LOCK:
+                online = {s.character["id"]: s for s in ONLINE.values() if s.character}
+            for other, their_side in met:
+                if other in online:  # ReportOrderBargain (36,36007): u8 side of the order that traded
+                    online[other].outbox.append(Message(36, 36007, flags=MSG_MULTI1, multi=0, body=bytes([their_side])))
+                    online[other].outbox_ready.set()
+
+    def on_market_close(self, msg):
+        """(36,36002): u32 character id | u8 side | u32 order number. The reply has no body; the client then tells how
+        much was traded, from the order it had on screen, and loads both balances."""
+        if len(msg.body) < 9:
+            return self.reply(msg, b"", result=ERR_PROTOCOL)
+        cid, side, n = struct.unpack_from("<IBI", msg.body)
+        error = MARKET.close(cid, side, n) if self.own_character(cid) else ERR_UNKNOWN
+        log(f"{self.addr} market close cid={cid} side={side} order={n} -> {error}")
+        self.reply(msg, b"", result=error)
+
+    def on_market_mine(self, msg):
+        """(36,36003): u32 character id | u8 side. Reply (0x1054d4c0): u32 n (0 or 1) | n x (u32 number | u32 credits |
+        u32 price | u32 credits in the order | u32 Crystal in the order | str | str). A sell order shows the credits
+        left in it, a buy order the credits asked for less those in it."""
+        if len(msg.body) < 5:
+            return self.reply(msg, b"", result=ERR_PROTOCOL)
+        cid, side = struct.unpack_from("<IB", msg.body)
+        if not self.own_character(cid):
+            return self.reply(msg, b"", result=ERR_UNKNOWN)
+        with STORE.lock:
+            o = db.market_order(MARKET.con, cid, side)
+        self.reply(msg, struct.pack("<6I", 1, o[0], *o[3:7]) + wstr("") + wstr("") if o else struct.pack("<I", 0))
+
+    def on_market_top(self, msg):
+        """(36,36006): u8 side. Reply (0x1054fda0): u32 n | n x (u32 number | u32 credits | u32 price | str | str), five at
+        most. The strings are not shown, so the names of the players are not in them."""
+        if not msg.body:
+            return self.reply(msg, b"", result=ERR_PROTOCOL)
+        side = msg.body[0]
+        with STORE.lock:
+            rows = db.best_market_orders(MARKET.con, side, MARKET.TOP) if side in MARKET.NO_ORDER else []
+        self.reply(msg, struct.pack("<I", len(rows)) + b"".join(
+            struct.pack("<3I", o[0], o[5] if side == db.SELL else o[3] - o[5], o[4]) + wstr("") + wstr("") for o in rows))
+
+    def on_market_trades(self, msg):
+        """(36,36005): u32 character id | u32 first row (from 1) | u32 rows (50). Reply (0x10552a70): u32 of all rows | u32
+        n | n x (u32 number | u32 credits | u32 price | u32 total | u8 side | str date)."""
+        if len(msg.body) < 12:
+            return self.reply(msg, b"", result=ERR_PROTOCOL)
+        cid, first, most = struct.unpack_from("<III", msg.body)
+        if not self.own_character(cid):
+            return self.reply(msg, b"", result=ERR_UNKNOWN)
+        with STORE.lock:
+            total, rows = db.market_trades_of(MARKET.con, cid, int(time.time()) - MARKET.KEEP, max(first, 1) - 1,
+                                              min(most, MARKET.PAGE))
+        self.reply(msg, struct.pack("<II", total, len(rows)) + b"".join(
+            struct.pack("<4IB", n, points, price, points * price, db.SELL if seller == cid else db.BUY)
+            + wstr(time.strftime("%Y-%m-%d", time.localtime(at))) for n, at, points, price, seller, _ in rows))
+
+    def on_market_curve(self, msg):
+        """(36,36008) the last day by hour, (36,36009) the last month by day. Reply (0x10551ad0): u32 n | n x (u32 | u32 | u32
+        | u32 | str time). The window draws the 2nd and the 4th number; that they are credits and price is a guess. It
+        writes the day at "00:00:00", the month at day 01."""
+        rows = MARKET.curve(3600, 24) if msg.type == 36008 else MARKET.curve(86400, 30)
+        self.reply(msg, struct.pack("<I", len(rows)) + b"".join(
+            struct.pack("<4I", *(min(v, 0x7FFFFFFF) for v in row[:4])) + wstr(row[4]) for row in rows))
+
+    def on_market_price(self, msg):
+        """(36,36010): no fields. Reply (0x1054be90): u32 the last trade's price."""
+        with STORE.lock:
+            price = db.last_market_price(MARKET.con)
+        self.reply(msg, struct.pack("<I", price))
 
     # The question window (dialog 0x81, CGMAskUI), opened with the lobby's Service button and the battle chat box's GM
     # button; read from Game.dll 2026-12-23, not tried in game.
@@ -3707,6 +3894,14 @@ HANDLERS = {
     (21, 21003): Session.on_chat_service,        # battle chat box, a message to the staff
     (21, 21529): Session.on_question,            # question window: ask the staff
     (21, 21533): Session.on_questions,           # question window: my questions and the answers
+    (36, 36001): Session.on_market_order,        # Market window: sell or buy credits
+    (36, 36002): Session.on_market_close,        # Market window: close my order
+    (36, 36003): Session.on_market_mine,         # Market window: my order
+    (36, 36005): Session.on_market_trades,       # Market window: my trades
+    (36, 36006): Session.on_market_top,          # Market window: the five best orders
+    (36, 36008): Session.on_market_curve,        # Market window: price curve, a day
+    (36, 36009): Session.on_market_curve,        # Market window: price curve, a month
+    (36, 36010): Session.on_market_price,        # Market window: the last price
     (24, 24023): Session.on_gift_card,           # GS_ActivePresentCard: a gift card's code
     (21, 21004): Session.on_chat_channel,        # battle chat box
     (21, 21063): Session.on_chat_group,          # battle group chat (a squad here)

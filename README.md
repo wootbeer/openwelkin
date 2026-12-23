@@ -226,6 +226,10 @@ Players write to the staff in the question window (the Service button in the lob
 Their questions go to every `gm` and `admin` online as a private message starting with `[Service #<number>]`, and stay in
 `asks` until someone uses `answer`. Complaints about a GM only show for admins. Players never see who answered.
 
+In the Market window players sell credits to each other for Crystal. An order holds what the player put in, and what it
+earned, until the player closes it. It takes a rank, as gifts do, so new accounts can't be used to collect their first
+Crystal, and an account never trades with itself.
+
 Gift card codes are typed in the shop, the warehouse or the lobby. A code is shown once, when it is made: the server keeps
 only its hash.
 
