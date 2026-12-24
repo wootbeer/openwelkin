@@ -121,6 +121,7 @@ BATTLEFIELDS = {
 # Grand Battle Field list: (campaign id, campaign name, battlefront id, battlefront name, battlefield id)
 CAMPAIGNS = [(1, "Mars Campaign", 1, "Northern Front", 2)]
 FRONT_OF = {bfid: fid for _, _, fid, _, bfid in CAMPAIGNS}  # battlefield -> its battlefront, for contribution
+FRONT_NAMES = {fid: name for _, _, fid, name, _ in CAMPAIGNS}
 
 # Login hands the client a random session key; the gate handshake echoes it back and we look the account up here.
 # Keys are single-use and expire, so nobody can reach the gate as another account by guessing or forging one.
@@ -132,6 +133,7 @@ ACCOUNT_RE = re.compile(r"[A-Za-z0-9_.-]{1,32}")
 LOGIN_FAILS_MAX, LOGIN_FAILS_WINDOW = 5, 300.0  # failed logins allowed per IP per window (seconds)
 REGISTER_MAX, REGISTER_WINDOW = 5, 3600.0  # new accounts (AUTO_REGISTER) per IP per window (seconds)
 # Result codes: the client shows Language/ErrorInfoENG.xml text for them.
+ERR_FRONT_GONE = 17026  # the client takes the battlefront off its list of battles joined
 LOGIN_FAILED = 10001    # "Invalid account or password."
 LOGIN_LOCKED = 10002    # "Excessive number of retries, the account is locked, ... waiting for 5 minutes"
 IP_BANNED = 10003       # "IP is locked, please contact GM."
@@ -2239,8 +2241,44 @@ class Session:
 
     def on_map_status(self, msg):
         # MapStatus (18,18021), request: u32 battlefield id. Reply read by MapStatusObserver (Game.dll 0x1041d410):
-        #   u32 status | u32 count | count x (u8 nation | u32 value)  -> BattleFieldManager::SetMapStatus
-        self.reply(msg, struct.pack("<II", 1, 0))
+        #   u32 room | u32 count | count x (u8 nation | u32 players)  -> BattleFieldManager::SetMapStatus
+        # The client divides all players by the room (integers, so 0 crashes it): 1 and up is a full battlefield, which
+        # Quick Enter passes over. A full match opens another, so the room is always more than the players. The page
+        # of a battlefield shows both sides' share and the honor bonus of the player's side (honor_bonus), which the
+        # client works out itself. With one side empty that bonus would read -125%, so nothing is sent then.
+        bfid = struct.unpack_from("<I", msg.body)[0] if len(msg.body) >= 4 else 0
+        federal, alliance, matches, _ = battle_state(bfid)
+        body = struct.pack("<I", max(MAX_MATCH_PLAYERS * matches, federal + alliance + 1))
+        if federal and alliance:
+            body += struct.pack("<IBIBI", 2, FEDERAL, federal, ALLIANCE, alliance)
+        else:
+            body += struct.pack("<I", 0)
+        self.reply(msg, body)
+
+    def on_front_info(self, msg):
+        # GetBattleFrontDetailedInfo (17,17111), request: u32 battlefront id, for each front the character has
+        # contribution on. Reply read by its observer (Game.dll 0x1041ae20): str name | str | u8, the last two are
+        # dropped. The name goes in the lobby's list of battles joined: "<name> - Ongoing", "Contribution <n>".
+        # Result 17026 (0x4282) takes the front off that list.
+        front = struct.unpack_from("<I", msg.body)[0] if len(msg.body) >= 4 else 0
+        if front not in FRONT_NAMES:
+            return self.reply(msg, result=ERR_FRONT_GONE)
+        self.reply(msg, wstr(FRONT_NAMES[front]) + wstr("") + b"\0")
+
+    def on_front_campaigns(self, msg):
+        # GetAllCampaignByBattleFrontID (17,17112), request: u32 battlefront id, sent on a click on a battlefield in
+        # the lobby. Reply read by its observer (Game.dll 0x1041b110), which then opens the battlefield's page:
+        #   u32 seconds ("Battle Time") | u32 count | count x (u32 campaign id | str name | u8 nation)
+        # CNewHallUI::DrawBattleLine draws the campaigns as a line of names, a Federal one green, an Alliance one red
+        # and any other white, with a marker over the one looked at. No side holds a campaign here, so all are white.
+        front = struct.unpack_from("<I", msg.body)[0] if len(msg.body) >= 4 else 0
+        rows = [(cid, name, bfid) for cid, name, fid, _, bfid in CAMPAIGNS if fid == front]
+        if not rows:
+            return self.reply(msg, result=ERR_FRONT_GONE)
+        body = struct.pack("<II", max(battle_state(bfid)[3] for _, _, bfid in rows), len(rows))
+        for cid, name, _ in rows:
+            body += struct.pack("<I", cid) + wstr(name) + b"\0"
+        self.reply(msg, body)
 
     def on_campaigns(self, msg):
         # GetOpenedCampaignInfo (17,17110), polled by the Grand Battle Field tab. Reply read by
@@ -3987,6 +4025,8 @@ HANDLERS = {
     (24, 24015): Session.on_activate_goods,      # GS_RequestActiveGoods (warehouse Apply)
     (24, 24010): Session.on_goods_in_sell,       # GS_UpdateGoodsInSell
     (17, 17110): Session.on_campaigns,           # GetOpenedCampaignInfo (Grand Battle Field list)
+    (17, 17111): Session.on_front_info,          # GetBattleFrontDetailedInfo (lobby: battles joined)
+    (17, 17112): Session.on_front_campaigns,     # GetAllCampaignByBattleFrontID (lobby: a battlefield's page)
     (24, 24020): Session.on_points,              # GS_UpdateCharacterPoint
 }
 
@@ -4218,6 +4258,42 @@ def parse_open_room(raw):
     return out
 
 
+def battles_here():
+    """game: {battlefield id: [Federal players, Alliance players, matches, seconds the oldest match has run]}."""
+    with GAME_LOCK:
+        out = {}
+        for m in MATCHES.values():
+            sides = side_counts(m)
+            row = out.setdefault(str(m.bfid), [0, 0, 0, 0])
+            row[0] += sides[FEDERAL]
+            row[1] += sides[ALLIANCE]
+            row[2] += 1
+            row[3] = max(row[3], int(time.time() - m.born))
+        return out
+
+
+def parse_battles(raw):
+    """gate: a game server's battles_here() report, checked: {battlefield id: (Federal, Alliance, matches, seconds)}."""
+    out = {}
+    if isinstance(raw, dict):
+        for k, v in list(raw.items())[:len(BATTLEFIELDS)]:
+            try:
+                bfid, row = int(k), tuple(int(n) for n in v)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if bfid in BATTLEFIELDS and len(row) == 4 and all(0 <= n < 1 << 24 for n in row):
+                out[bfid] = row
+    return out
+
+
+def battle_state(bfid):
+    """hall: (Federal players, Alliance players, matches, seconds of the oldest) on a battlefield, on every game
+    server."""
+    reports = [getattr(g, "battles", {}) for g in list(LINKS)] if ROLE == "gate" else [parse_battles(battles_here())]
+    rows = [r[bfid] for r in reports if bfid in r]
+    return (*(sum(r[i] for r in rows) for i in range(3)), max((r[3] for r in rows), default=0))
+
+
 def players_here():
     """game: the accounts in this server's matches."""
     with GAME_LOCK:
@@ -4347,7 +4423,7 @@ def on_game_server_message(link, msg):
     kind = msg["t"]
     if kind == "load":
         link.load, link.accounts = len(msg["accounts"]), msg["accounts"]
-        link.open = parse_open_room(msg.get("open"))
+        link.open, link.battles = parse_open_room(msg.get("open")), parse_battles(msg.get("battles"))
         return
     with STORE.report_lock:
         if not STORE.new_report(str(msg["boot"]), int(msg["seq"])):
@@ -4422,7 +4498,7 @@ def load_loop():
     while True:
         time.sleep(LOAD_EVERY)
         if UPLINK:
-            UPLINK.send("load", accounts=players_here(), open=open_room())
+            UPLINK.send("load", accounts=players_here(), open=open_room(), battles=battles_here())
 
 
 def banned_ip(ip):
@@ -4719,7 +4795,7 @@ class Match:
 
     def __init__(self, server, bfid):
         self.server, self.bfid, self.bf = server, bfid, BATTLEFIELDS[bfid]
-        self.id = next(MATCH_IDS)
+        self.id, self.born = next(MATCH_IDS), time.time()
         self.peers = []
         self.next_slot = 1
         self.timers = []  # heap of (time, sequence, function, args)
@@ -6283,18 +6359,40 @@ def record_stats(peer, **deltas):
     STORE.add_stats(peer.cid, battle_time=played, **deltas)
 
 
+def side_counts(m):
+    """{nation: players of it} in a match."""
+    sides = [nation_of(p.cid) for p in m.peers or []]
+    return {n: sides.count(n) for n in NATIONS}
+
+
+def honor_bonus(own, other):
+    """Percent more (or less) honor for a player's side with `own` players against `other`: the number the client shows
+    on a battlefield's page ("Reward/Honor"), (0.5 - share) x 2.5 (Game.dll 0x1041d7a5). 0 with a side empty."""
+    return int((0.5 - own / (own + other)) * 250) if own and other else 0
+
+
+def kill_honor(peer, player):
+    """Honor for a kill: the smaller side earns more on enemy players, the bigger one less, at least 1."""
+    m, side = getattr(peer, "match", None), nation_of(peer.cid)
+    if not player or not m or side not in NATIONS:
+        return KILL_HONOR
+    sides = side_counts(m)
+    return max(1, round(KILL_HONOR * (100 + honor_bonus(sides[side], sum(sides.values()) - sides[side])) / 100))
+
+
 def award_kill(server, peer, victim_text="a target robot", player=False):
     """Score for a kill. Honor (CPlayerInfoUI shows robot +0x40c) comes from GS_Robot_Malice (19,50130):
     u32 honor | u32 reason (0..6, message text) | u32 | u32, applied to the event owner's robot. Bonus
     (CPlayerInfoUI::AddPay) comes from GS_Character_Wage (19,30201): u32 char id | u32 pay (character +0x3f4)
     | u32 reason (message text, 0 = none)."""
-    send_game_event(server, peer, 19, 50130, struct.pack("<IIII", KILL_HONOR, 0, 0, 0))
+    honor = kill_honor(peer, player)
+    send_game_event(server, peer, 19, 50130, struct.pack("<IIII", honor, 0, 0, 0))
     send_game_event(server, peer, 19, 30201, struct.pack("<III", peer.cid, KILL_PAY, 0))
     front = FRONT_OF.get(getattr(peer, "bfid", None))
-    extra = {f"front{front}": KILL_HONOR} if front else {}  # contribution: honor earned on that battlefront
+    extra = {f"front{front}": honor} if front else {}  # contribution: honor earned on that battlefront
     extra[f"weapon{kill_weapon(peer)}"] = 1  # the Ranking window's Weapon and Vehicle tabs
-    record_stats(peer, kills=1, honor=KILL_HONOR, crystal=KILL_PAY, money=KILL_PAY, **extra)
-    STORE.add_log(peer.cid, f"Destroyed {victim_text} (+{KILL_HONOR} honor, +{KILL_PAY} crystal)")
+    record_stats(peer, kills=1, honor=honor, crystal=KILL_PAY, money=KILL_PAY, **extra)
+    STORE.add_log(peer.cid, f"Destroyed {victim_text} (+{honor} honor, +{KILL_PAY} crystal)")
     m = getattr(peer, "match", None)
     members = m.squads.get(getattr(peer, "squad", None) or ()) if m else None
     if player and members and members[0] is not peer:  # the leader commanded it: a Comm. Credit (COMMAND_GRADES).

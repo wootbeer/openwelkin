@@ -487,5 +487,28 @@ for _ in range(1500):
 ok &= check("1500 random orders and closes: nothing made, nothing lost", (good, everything()), (True, start))
 saved = {(cid, k): v for cid, k, v in ls.STORE.con.execute("SELECT character_id, stat, value FROM stats")}
 ok &= check("and the database says the same", [(saved[s.cid, "points"], saved[s.cid, "money"]) for s in traders[:3]], [has(s) for s in traders[:3]])
+
+# --- battlefields in the lobby: names, battle time, players per side ---
+def front(typ, fid):
+    r = req(asker, typ, struct.pack("<I", fid), cat=17)
+    return r.result or r.body
+
+
+def status(fed, alliance, matches=1):
+    ls.battles_here = lambda: {"2": [fed, alliance, matches, 3723]}
+    return req(asker, 18021, struct.pack("<I", 2), cat=18).body
+
+
+here = ls.battles_here
+ok &= check("nobody there: room, no sides", status(0, 0, 0), struct.pack("<II", 1, 0))
+ok &= check("one side alone: no sides", status(5, 0), struct.pack("<II", ls.MAX_MATCH_PLAYERS, 0))
+ok &= check("both sides", status(3, 1), struct.pack("<IIBIBI", ls.MAX_MATCH_PLAYERS, 2, ls.FEDERAL, 3, ls.ALLIANCE, 1))
+ok &= check("never full", struct.unpack_from("<I", status(40, 40, 2))[0], 81)
+ok &= check("a joined front's name", front(17111, 1), ls.wstr(ls.FRONT_NAMES[1]) + ls.wstr("") + b"\0")
+ok &= check("its campaigns and battle time", front(17112, 1), struct.pack("<III", 3723, 1, 1) + ls.wstr("Mars Campaign") + b"\0")
+ok &= check("no such front", (front(17111, 9), front(17112, 9)), (ls.ERR_FRONT_GONE,) * 2)
+ok &= check("a short request", [req(asker, t, b"\1", cat=c).result for c, t in ((17, 17111), (17, 17112), (18, 18021))],
+            [ls.ERR_FRONT_GONE, ls.ERR_FRONT_GONE, 0])
+ls.battles_here = here
 print("all ok" if ok else "FAILURES")
 sys.exit(0 if ok else 1)

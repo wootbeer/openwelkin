@@ -310,6 +310,10 @@ Target robots do not count. The player with the most kills gets a win, shown on 
 everyone tied. Everyone then sees the Record window for 20 seconds and goes back to the lobby. A player alone keeps
 playing, and Training Grounds have no rounds.
 
+When both nations have players in a match, the smaller side earns more honor for destroying enemy players and the bigger
+side less: one against two is +41% and -41%. This is the "Reward/Honor" number the client shows on a battlefield's page
+in the lobby. Target robots always pay the same.
+
 Players can chat in the hall's Lobby Channel, which reaches everyone online, in whispers, and in the battle chat box's
 Country tab, which reaches only their own match. The client allows about one Lobby line or whisper a minute. Team and
 division chat are not done yet. Lines are cut at 200 characters, one player can send

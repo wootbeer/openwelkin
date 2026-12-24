@@ -22,6 +22,8 @@
   - [GetShootRoomIDByCountryID](#m-18-18029) `(18,18029)`
   - [MapInfo](#m-17-17008) `(17,17008)`
   - [MapStatus](#m-18-18021) `(18,18021)`
+  - [GetBattleFrontDetailedInfo](#m-17-17111) `(17,17111)`
+  - [GetAllCampaignByBattleFrontID](#m-17-17112) `(17,17112)`
   - [QS\_ApplyEnter](#m-18-18000) `(18,18000)`
 - [Hall data](#hall-msgs)
   - [UpdateAllAnnouncement](#m-21-21047) `(21,21047)`
@@ -466,9 +468,39 @@ The first two u32 are the big map's picture size (BATTLE\_FIELD\_INFO +0x64 / +0
 
 *S→C reply · verified*
 
+Request: `u32 battlefield id`.
+
 ```text
-u32 status | u32 count | count x ( u8 nation | u32 value )
+u32 room | u32 count | count x ( u8 nation | u32 players )
 ```
+
+The client divides all players by the room (whole numbers, a room of 0 crashes it): 1 and up means full, and Quick Enter passes over that battlefield. Its page in the lobby shows both sides' share ("Army Force") and, for the player's side, "Reward/Honor" = (0.5 - share) x 250 percent, worked out by the client. With no players it keeps what it showed before. The emulator sends the sides only when both have players and pays that bonus on kills of enemy players. The layout and formula are from Game.dll 0x1041d410; the numbers have not been seen in game.
+
+<a name="m-17-17111"></a>
+#### GetBattleFrontDetailedInfo `(17,17111)`
+
+*S→C reply · partial*
+
+Request: `u32 battlefront id`, one for each front the character has contribution on.
+
+```text
+str name | str | u8
+```
+
+The name goes in the lobby's list of battles joined ("&lt;name> - Ongoing", "Contribution &lt;n>"); the other two are read and dropped. Result 17026 takes the front off the list. From Game.dll 0x1041ae20, not tried in game.
+
+<a name="m-17-17112"></a>
+#### GetAllCampaignByBattleFrontID `(17,17112)`
+
+*S→C reply · partial*
+
+Request: `u32 battlefront id`, sent on a click on a battlefield in the lobby. The reply opens its page.
+
+```text
+u32 seconds | u32 count | count x ( u32 campaign id | str name | u8 nation )
+```
+
+The seconds are the page's "Battle Time". The campaigns are drawn as a line of names (CNewHallUI::DrawBattleLine), 0x10 (Federal) green, 0x20 (Alliance) red, any other white, with a marker over the one looked at. From Game.dll 0x1041b110, not tried in game.
 
 <a name="m-18-18000"></a>
 #### QS\_ApplyEnter `(18,18000)`

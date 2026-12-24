@@ -920,8 +920,16 @@ ok &= check("kill mode: arena logic 5 with both nations", m3.kill_mode and got(A
 ok &= check("kill mode: a joining player gets both scores and the time left",
             sorted(got(C, 52001)) == sorted([struct.pack("<Bi", ls.FEDERAL, 0), struct.pack("<Bi", ls.ALLIANCE, 0)])
             and len(got(C, 49000)) == 1 and 0 < struct.unpack_from("<f", got(C, 49000)[0])[0] <= ls.ROUND_SECONDS)
+ok &= check("the lobby is told both sides' players", ls.battles_here().get("2", [])[:3] == [1, 2, 1]
+            and ls.battle_state(2)[:3] == (1, 2, 1))
+ok &= check("honor bonus as the client works it out", [ls.honor_bonus(*x) for x in ((1, 1), (1, 2), (2, 1), (1, 9), (9, 1), (3, 0), (0, 0))]
+            == [0, 41, -41, 100, -100, 0, 0])
+ok &= check("honor: more for the smaller side, less for the bigger, on players only",
+            [ls.kill_honor(pa, True), ls.kill_honor(pb, True), ls.kill_honor(pa, False)] == [14, 6, ls.KILL_HONOR])
+honor = ls.STORE.stats(a_cid).get("honor", 0)
 kill(pa, pb)
 step()
+ok &= check("and that is what a kill pays", ls.STORE.stats(a_cid)["honor"] == honor + 14 and got(A, 50130)[-1][:4] == struct.pack("<I", 14))
 ok &= check("kill mode: a kill scores for the killer's side", struct.pack("<Bi", ls.FEDERAL, 1) in got(B, 52001))
 kill(pc, pb)
 step()

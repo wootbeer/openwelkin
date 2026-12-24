@@ -214,6 +214,15 @@ def units():
     check("no open match: the emptiest server", ls.place_in_game("dan", 4, 2)[1] == 2)
     check("a load report's room is checked", ls.parse_open_room({"2": 5, "999": 3, "1": 0, "x": 1, "3": "a"}) == {2: 5}
           and ls.parse_open_room(["2"]) == {} and ls.parse_open_room({"2": 10 ** 9}) == {})
+    # the lobby adds up what the game servers report
+    role, ls.ROLE = ls.ROLE, "gate"
+    busy.battles = ls.parse_battles({"2": [3, 1, 1, 60]})
+    roomy.battles = ls.parse_battles({"2": [0, 4, 2, 900], "1": [1, 0, 1, 5]})
+    check("players per side on every game server", ls.battle_state(2) == (3, 5, 3, 900) and ls.battle_state(1) == (1, 0, 1, 5)
+          and ls.battle_state(99) == (0, 0, 0, 0))
+    ls.ROLE = role
+    check("a report of battles is checked", ls.parse_battles({"2": [1, 2, 3], "1": [1, -1, 1, 1], "999": [1, 1, 1, 1], "x": 5}) == {}
+          and ls.parse_battles([1]) == {} and ls.parse_battles({"2": [10 ** 9, 0, 0, 0]}) == {} and ls.parse_battles({"2": None}) == {})
     ls.LINKS.clear()
 
     # the game loop never waits for the gate

@@ -199,6 +199,13 @@ async def scenario():
     check("who sees them, on their game servers", "bob" in who and "carol" in who and "game port" in who, who)
     matches = await asyncio.to_thread(admin, "matches")
     check("matches lists both servers", matches.count("game port") == 2, matches)
+    room = 0
+    for _ in range(8):  # until the next load reports are in
+        room = struct.unpack_from("<I", (await p1.gate.request(18, 18021, struct.pack("<I", 1))).body)[0]
+        if room == 4:
+            break
+        await asyncio.sleep(0.5)
+    check("the lobby counts the matches of both game servers", room == 4, str(room))  # 2 matches of 2 players
     aim = await asyncio.to_thread(admin, "aim")
     check("aim works on split servers", aim.strip() == "no far shots at players yet", repr(aim))
     moved = await asyncio.to_thread(admin, "goto carol 10 20.5 -30")

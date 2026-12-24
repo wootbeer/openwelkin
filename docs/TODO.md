@@ -215,10 +215,15 @@ reply layout, and answer with real data.
 - [ ] (17,17099) BF_UpdateCityLink
 - [x] (17,17110) GetOpenedCampaignInfo
 
-- [x] (17,17111) asked once per joined battle in the hall (from a function next to CHallRank). Request u32 battle
-      front id; reply str | str | u8. The first str goes into that front's JoinedBattleInfo (+8) and the hall's
-      joined battle list is drawn again; the zeroed reply gives empty strings. Result 0x4282 removes the front from
-      the list. Not known what the text is
+- [x] The lobby's battlefield pages, 2026-12-23, offline (docs/PROTOCOL.md; tools/test_login.py, test_match.py,
+      test_failover.py). (17,17111): the name in the list of battles joined, which was blank. (17,17112): a battlefield's
+      page, now with its battle time and campaign names. (18,18021): players per side, added up over all game servers,
+      for "Army Force" and "Reward/Honor". The honor bonus for the smaller side shown there is really paid. In game:
+      do the numbers and names show, and is the list of battles joined filled
+- [x] Checked in Game.dll 2026-12-23, the generic reply is right for them: (18,18004) leaving the queue (there is none:
+      a full match opens another; the reply closes the waiting window) and (24,24040) to (24,24045), the "connectors",
+      an item kind older than the warehouse. The server sells none, so the client's lists are empty and nothing can be
+      deleted from them
 
 ## Tasks / announcements / social
 - [x] (20,20116) Task_GetHoldTask: asked once in the hall (body u32 0); answered with an empty list, there are no
@@ -255,11 +260,11 @@ reply layout, and answer with real data.
       its order change in one transaction. tools/test_login.py makes 1500 random orders and counts that no credit or
       Crystal is made or lost. Not tried in game: whether the lobby still opens the window, and which of the curve's
       numbers is the price
-- [ ] Requests Game.dll can send that have no handler (`senders.py <Game.dll> missing`), 82. They get the generic zeroed
+- [ ] Requests Game.dll can send that have no handler (`senders.py <Game.dll> missing`), 80. They get the generic zeroed
       reply. Not known which ones the client's windows really send. By catalog:
       10: 10002; 11: 11100; 13: 13005 13010 13032 13039 13045 13047 13052; 14: 14034 14035 14036 14060 14061;
       15: 15020 15022 15058 15061 15070 15074 15087 15088 15089 15091; 17: 17002 17006 17012 17068 17069 17075
-      17078 17079 17081 17084 17086 17089 17092 17098 17099 17111 17112; 18: 18003 18004 18024 18025 18027; 20:
+      17078 17079 17081 17084 17086 17089 17092 17098 17099; 18: 18003 18004 18024 18025 18027; 20:
       20101 20102 20103 20104 20110 20111 20117; 21: 21048 21057 21058 21059 21060 21069 21073; 24:
       24001 24005 24040 24042 24043 24044 24045; 32: 32001 32002 32003 32004 32005 32006 32007 32016 32017
       32018 32019 32020 32023 32034 32035
