@@ -139,7 +139,7 @@ LOGIN_LOCKED = 10002    # "Excessive number of retries, the account is locked, .
 IP_BANNED = 10003       # "IP is locked, please contact GM."
 ACCOUNT_BANNED = 12001  # "Account has been locked, please contact GM." (permanent ban)
 ACCOUNT_SUSPENDED = 12011  # "Account being punished, you can not login game for the time being." (timed ban)
-ERR_UNKNOWN, ERR_PROTOCOL = 3, 6
+ERR_TIMEOUT, ERR_UNKNOWN, ERR_PROTOCOL = 1, 3, 6
 AUTH_TIMEOUT = 30.0     # seconds a connection may stay open without logging in
 MAX_CONNECTIONS = 1024  # open TCP connections (login + gate together)
 MAX_CONNECTIONS_PER_IP = 16  # of those, from one address (a household or café behind one address is a few players)
@@ -777,6 +777,14 @@ class Store:
         self.saved = dict(self.done)
         self.dirty = bool(self.changed or self.lines)
 
+    def save_now(self):
+        """Write what changed at once (call with the lock held). If the database is away the change stays in memory,
+        and the save thread tries again: the player has it either way."""
+        try:
+            self.save()
+        except Exception as e:  # as in flush_loop
+            log(f"store: save failed, trying again later: {e!r}")
+
     def mark_dirty(self, cid, line=None, stats=None):
         """Save later (call with the lock held): for frequent, low-value changes like kills and log lines. With
         stats, only those stats changed, and only they are written (unless something else is waiting too)."""
@@ -793,6 +801,8 @@ class Store:
         with self.report_lock, self.lock:
             if self.dirty:
                 self.save()
+            if DIVISIONS.late:
+                DIVISIONS.catch_up()
 
     def flush_loop(self):
         while True:
@@ -869,7 +879,7 @@ class Store:
             self.lookup(None)
             self.ids[cid] = (account, c)
             self.mark_dirty(cid)
-            self.save()
+            self.save_now()
             return cid
 
     def lookup(self, cid):
@@ -937,7 +947,7 @@ class Store:
             self.mark_dirty(cid)
             if to is not None:
                 self.mark_dirty(to)
-            self.save()
+            self.save_now()
             return True
 
     def activate(self, cid, n):
@@ -951,7 +961,7 @@ class Store:
             days = it.get("days", 0)
             it["expires"] = 0 if days == 0 else int(time.time()) + days * 86400
             self.mark_dirty(cid)
-            self.save()
+            self.save_now()
             return True
 
     def expired(self, cid):
@@ -993,7 +1003,7 @@ class Store:
             t[str(tid)] = t.get(str(tid), 0) + 1
             c["robot"] = TALENTS[tid][0]  # fight in the robot just learned
             self.mark_dirty(cid)
-            self.save()
+            self.save_now()
             return True
 
     def top(self, stat, period=None):
@@ -1029,7 +1039,7 @@ class Store:
                 return False
             st["money"] = have - amount
             self.mark_dirty(cid, stats={"money"})
-            self.save()
+            self.save_now()
             return True
 
     def reset_talents(self, cid):
@@ -1049,7 +1059,7 @@ class Store:
             c["talents"] = {}
             c.pop("robot", None)
             self.mark_dirty(cid)
-            self.save()
+            self.save_now()
             return 0
 
     def add_log(self, cid, text, kind=0):
@@ -1154,7 +1164,7 @@ class Store:
             elif not on and other in ids:
                 ids.remove(other)
             self.mark_dirty(cid)
-            self.save()
+            self.save_now()
             return True
 
     def find(self, account, cid):
@@ -1224,16 +1234,42 @@ class Divisions:
         self.by_id, self.rows = db.load_divisions(con) if con is not None else ({}, {})
         self.taken = {name_skeleton(d[k]) for d in self.by_id.values() for k in ("name", "short")}
         self.invites = {}  # invited character id -> {division id: (inviter id, time sent)}
+        self.late = set()  # ("division" | "member", id) whose row could not be written yet
 
     def write(self, *changes):
         """Save (fn, args...) changes in one transaction (call with the lock held)."""
-        if self.con is not None:
-            try:
-                with self.con:
-                    for fn, *args in changes:
-                        fn(self.con, *args)
-            except db.Error as e:  # kept in memory; lost at a restart, so say so
-                log(f"divisions: save failed: {e!r}")
+        if self.con is None:
+            return
+        try:
+            if self.late:  # those first: a new division can have the number or name of one that is gone
+                self.note_late(changes)
+                return self.catch_up()
+            with self.con:
+                for fn, *args in changes:
+                    fn(self.con, *args)
+        except db.Error as e:
+            log(f"divisions: save failed, trying again later: {e!r}")
+            self.note_late(changes)
+
+    def note_late(self, changes):
+        for fn, x, *_ in changes:
+            self.late.add(("member", x) if fn is db.write_division_member else
+                          ("division", x["id"] if fn is db.write_division else x))
+
+    def catch_up(self):
+        """Write the rows that could not be written, as they are now (call with the lock held; raises if it can not
+        be done). A division that is gone goes first: a newer one may have
+        its name or its number."""
+        with self.con:
+            for did in sorted(n for kind, n in self.late if kind == "division"):
+                if did not in self.by_id or db.division_name(self.con, did) != self.by_id[did]["name"]:
+                    db.delete_division(self.con, did)
+            for did in sorted(n for kind, n in self.late if kind == "division" and n in self.by_id):
+                db.write_division(self.con, self.by_id[did])
+            for cid in sorted(n for kind, n in self.late if kind == "member"):
+                db.write_division_member(self.con, cid, self.rows.get(cid))
+        log(f"divisions: {len(self.late)} late rows saved")
+        self.late.clear()
 
     def of(self, cid):
         """The id of the character's division, 0 for none."""
@@ -2201,7 +2237,12 @@ class Session:
             return
         handler = HANDLERS.get((msg.catalog, msg.type))
         if handler:
-            handler(self, msg)
+            try:
+                handler(self, msg)
+            except db.Error as e:  # the database is away for a moment: no reason to throw the player out
+                log(f"{self.addr} {self.account}: {msg.catalog},{msg.type} not done: {e!r}")
+                if msg.flags & MSG_REQUEST:
+                    self.reply(msg, result=ERR_TIMEOUT)
         else:
             debug(f"{self.addr} unhandled {EVENT_NAMES.get((msg.catalog, msg.type), '?')} {msg}\n{hexdump(msg.body)}")
             if msg.flags & MSG_REQUEST and DEFAULT_REPLY and (msg.catalog, msg.type) not in DEFAULT_REPLY_SKIP:
@@ -4492,6 +4533,8 @@ def on_game_server_message(link, msg):
         link.open, link.battles = parse_open_room(msg.get("open")), parse_battles(msg.get("battles"))
         return
     with STORE.report_lock:
+        if kind in ("stats", "log"):
+            STORE.by_id(msg["cid"])  # if it can not be loaded now, the report must not count as taken
         if not STORE.new_report(str(msg["boot"]), int(msg["seq"])):
             return
         if kind == "stats":

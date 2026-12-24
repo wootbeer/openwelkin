@@ -60,7 +60,7 @@ class Link:
     def __init__(self, sock, secret, handler, on_close=None):
         self.sock, self.secret, self.handler, self.on_close = sock, secret, handler, on_close
         self.send_lock = threading.Lock()
-        self.pending = {}   # request id -> [event, answer]
+        self.pending = {}   # request id -> [event, answer, error text]
         self.ids = itertools.count(1)
         self.sent, self.received = 0, 0
         self.closed = False
@@ -124,17 +124,19 @@ class Link:
     def request(self, kind, timeout=3.0, **fields):
         """Send and wait for the answer; raises ConnectionError if it does not come."""
         n = next(self.ids)
-        slot = self.pending[n] = [threading.Event(), None]
+        slot = self.pending[n] = [threading.Event(), None, None]
         try:
             self.write({"t": kind, "id": n, **fields})
             if not slot[0].wait(timeout) or self.closed:
                 raise ConnectionError(f"no answer to {kind}")
-            return slot[1]
         except OSError as e:
             self.close()
             raise ConnectionError(str(e)) from e
         finally:
             self.pending.pop(n, None)
+        if slot[2]:  # not in the try: the link itself is fine and stays up
+            raise ConnectionError(f"{kind} failed there: {slot[2]}")
+        return slot[1]
 
     def run(self):
         try:
@@ -143,13 +145,19 @@ class Link:
                 if "re" in msg:
                     slot = self.pending.get(msg["re"])
                     if slot:
-                        slot[1] = msg.get("r")
+                        slot[1], slot[2] = msg.get("r"), msg.get("x")
                         slot[0].set()
                     continue
-                result = self.handler(self, msg)
+                try:
+                    result = self.handler(self, msg)
+                except Exception as e:  # noqa: BLE001 -- the database is away, say: the one who asked hears it
+                    if "id" not in msg:
+                        raise  # a report that was not taken: closing the link makes the sender send it again
+                    self.write({"re": msg["id"], "x": repr(e)[:200]})
+                    continue
                 if "id" in msg:
                     self.write({"re": msg["id"], "r": result})
-        except (OSError, ValueError, TypeError, KeyError) as e:
+        except Exception as e:  # noqa: BLE001 -- whatever it was, connect_forever must live to connect again
             self.error = e
         finally:
             self.close()

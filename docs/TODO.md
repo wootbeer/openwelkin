@@ -940,6 +940,13 @@ reply layout, and answer with real data.
       simulated in tools/test_login.py, in all four ways for each of the three. Also fixed: a backup
       that failed answered with a Python error instead of the reason (always on MariaDB). test_split, test_failover,
       test_divisions and test_webadmin were not run on MariaDB
+- [x] The database away for a while (MariaDB restarts, a full disk), 2026-12-24: a request that needs it answers
+      "Request Timeout" instead of dropping the player; buying, activating, friends, talents, fees and new characters
+      stay in memory until the save thread gets them in; so do division changes (they were lost at the next restart);
+      after a failed connect the server does not try again for a few seconds, as each try holds everyone up. An error
+      while answering another server no longer ends the gate's link to it for good. Tested with every connection cut
+      (tools/test_login.py: every request type) and by killing and restarting a real MariaDB. If the gate itself stops
+      before the database is back, what waited is lost
 
 ## Storage (2026-10-30, tested offline)
 - [x] db.py: SQLite. accounts.db (accounts, bans) only on login, characters.db only on the gate, none on game servers

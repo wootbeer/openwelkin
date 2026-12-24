@@ -190,6 +190,8 @@ class MariaDB:
     long-lived connection never reads old data. A connection idle for a while is checked first and made again if
     MariaDB dropped it."""
     IDLE = 60.0  # seconds
+    AWAY = 1.0  # seconds, plus 3 times what it took: after a failed connect fail at once for this long. Callers hold a
+    # lock and a connect can take 5 s, so most of the time the server goes on without the database
     LOST = {0, 2006, 2013, 2055, 4031}  # MariaDB error numbers for a dropped or timed-out connection
 
     def __init__(self, url, read_only=False):
@@ -208,16 +210,23 @@ class MariaDB:
                          client_flag=pymysql.constants.CLIENT.FOUND_ROWS)  # rowcount = rows matched, as in SQLite
         if os.environ.get("MW_DB_SSL_CA"):
             self.args["ssl"] = {"ca": os.environ["MW_DB_SSL_CA"]}
-        self.read_only, self.depth, self.con = read_only, 0, None
+        self.read_only, self.depth, self.con, self.retry_at = read_only, 0, None, 0.0
         self.open()
 
     def open(self):
+        if time.monotonic() < self.retry_at:
+            raise pymysql.err.OperationalError(2003, "MariaDB is away")
         if self.con is not None:
             try:
                 self.con.close()
             except Error:
                 pass
-        self.con = pymysql.connect(**self.args)
+        start = time.monotonic()
+        try:
+            self.con = pymysql.connect(**self.args)
+        except Error:
+            self.retry_at = time.monotonic() + self.AWAY + 3 * (time.monotonic() - start)
+            raise
         with self.con.cursor() as cur:
             cur.execute("SET SESSION sql_mode = 'STRICT_ALL_TABLES,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE'")
             cur.execute("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
@@ -549,6 +558,11 @@ def write_division(con, d):
                 "member_limit = excluded.member_limit",
                 (d["id"], d["name"], d["name"].casefold(), d["short"], d["short"].casefold(), d["leader"], d["nation"],
                  d["created"], d["money"], d["points"], d["limit"]))
+
+
+def division_name(con, did):
+    row = con.execute("SELECT name FROM divisions WHERE id = ?", (did,)).fetchone()
+    return row[0] if row else None
 
 
 def delete_division(con, did):

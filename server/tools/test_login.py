@@ -573,6 +573,114 @@ for goes in (True, False):
                                                                    (before[0], before[1] + 5 * goes), has(a)))
         ls.STORE.add_stats(a.cid, money=-5 * goes)
 
+# --- a link between servers when the other side cannot answer ---
+def broken_side(link, msg):
+    if msg["t"] == "fine":
+        return "yes"
+    raise ls.db.sqlite3.OperationalError("away")
+
+
+ends = [ls.cluster.Link(sock, b"s" * 32, broken_side) for sock in ls.socket.socketpair()]
+shaking = ls.threading.Thread(target=ends[1].handshake, kwargs={"connecting": False})
+shaking.start()
+ends[0].handshake(connecting=True)
+shaking.join()
+running = [ls.threading.Thread(target=e.run, daemon=True) for e in ends]
+for t in running:
+    t.start()
+try:
+    told = ends[0].request("bad")
+except ConnectionError as e:
+    told = str(e)
+ok &= check("link: the one who asked hears of an error", "away" in told, True)
+ok &= check("link: and it stays up", ends[0].request("fine"), "yes")
+ends[0].send("report")
+running[1].join(5)
+ok &= check("link: a report that was not taken closes it, without a crash", (ends[1].closed, "away" in repr(ends[1].error)), (True, True))
+
+# --- the database is away for a while: nobody is thrown out, nothing is lost ---
+class Gone:
+    def __getattr__(self, name):
+        raise ls.db.sqlite3.OperationalError("away")
+
+    def __enter__(self):
+        raise ls.db.sqlite3.OperationalError("away")
+
+    def __exit__(self, *e):
+        pass
+
+
+def away(call):
+    """call() while every database connection is gone."""
+    holders = [(o, n) for o, n in ((ls.STORE, "con"), (ls.STORE, "reader"), (ls.DIVISIONS, "con"), (ls.QUESTIONS, "con"),
+                                   (ls.GIFT_CARDS, "con"), (ls.MARKET, "con"), (ls.ACCOUNTS, "con"), (ls.BANS, "con"))]
+    was = [getattr(o, n) for o, n in holders]
+    for o, n in holders:
+        setattr(o, n, Gone())
+    try:
+        return call()
+    finally:
+        for (o, n), con in zip(holders, was):
+            setattr(o, n, con)
+
+
+ls.STORE.flush()
+bought = {"goods": 1, "item": 3101, "days": 0, "expires": 0, "active": False}
+before, had = has(a), len(ls.STORE.items(a.cid))
+ok &= check("away: buying works", away(lambda: (ls.STORE.buy(a.cid, dict(bought), "money", 7), ls.STORE.dirty)), (True, True))
+ls.STORE.characters("late")  # the client asks for the list first
+ok &= check("away: a new character too", away(lambda: ls.STORE.create("late", "Latecomer", gender=0, model=0x10, state=1, raw="")) is not None, True)
+log_in = ls.Message(10, 10000, token=1, flags=ls.MSG_REQUEST, body=login_body("alice", "pw1"))
+s = FakeSession("8.8.8.8")
+away(lambda: s.handle(log_in))
+ok &= check("away: a login gets an answer", (s.sent[-1].result, s.account), (ls.ERR_TIMEOUT, None))
+unlucky = []
+for cat, typ in [k for k in ls.HANDLERS if k[0] != 10]:
+    s = Gate("8.8.8.9")
+    s.account, s.gm_level = "trader", 0
+    for body in (b"", struct.pack("<I", a.cid) + bytes([1, 0, 0, 0]) * 12):
+        try:
+            away(lambda: s.handle(ls.Message(cat, typ, token=1, flags=ls.MSG_REQUEST, body=body)))
+        except ls.db.Error as e:
+            unlucky.append((cat, typ, repr(e)))
+        except Exception:  # noqa: BLE001 -- a body that makes no sense: test with fuzz_handlers.py
+            pass
+ok &= check("away: no request throws a player out", unlucky, [])
+
+dv, now = ls.DIVISIONS, int(ls.time.time())
+leader = [ls.STORE.create(f"lead{i}", f"Leader{'ABC'[i]}", gender=0, model=0x10, state=1, raw="") for i in range(3)]
+for c in leader:
+    ls.STORE.add_stats(c, money=10 * ls.DIVISION_PRICE)
+old = dv.create(leader[0], "Old Guard", "OLD", 0x10, now)[0]
+
+
+def swap():
+    dv.dismiss(leader[0])
+    new = dv.create(leader[1], "New Guard", "NEW", 0x10, now)[0]
+    dv.apply(leader[2], new, 0x10, now)
+    return new
+
+
+def same():
+    known = {d: v["name"] for d, v in dv.by_id.items()}
+    divs, rows = ls.db.load_divisions(ls.STORE.con)
+    return ({d: v["name"] for d, v in divs.items()} == known, {c: r[:2] for c, r in rows.items()} == {c: r[:2] for c, r in dv.rows.items()})
+
+
+new = away(swap)
+ok &= check("away: a division goes and a new one gets its number", (new == old, len(dv.late) > 0, same() == (True, True)), (True, True, False))
+ls.STORE.flush()
+ok &= check("back: divisions are saved", (dv.late, same()), (set(), (True, True)))
+away(lambda: dv.dismiss(leader[1]))
+dv.create(leader[2], "Third Guard", "TRD", 0x10, now)
+ok &= check("back: the next change takes the late ones along", (dv.late, same()), (set(), (True, True)))
+dv.dismiss(leader[2])
+disk = dict(ls.STORE.con.execute("SELECT stat, value FROM stats WHERE character_id = ?", (a.cid,)).fetchall())
+ok &= check("back: the purchase is saved", (disk["money"] == has(a)[1], has(a)[1] <= before[1] - 7, len(ls.STORE.items(a.cid)) > had,
+            ls.STORE.con.execute("SELECT COUNT(*) FROM items WHERE character_id = ?", (a.cid,)).fetchone()[0] == len(ls.STORE.items(a.cid))),
+            (True, True, True, True))
+ok &= check("back: so is the new character", ls.STORE.con.execute("SELECT account FROM characters WHERE name = ?", ("Latecomer",)).fetchone(), ("late",))
+
 # --- battlefields in the lobby: names, battle time, players per side ---
 def front(typ, fid):
     r = req(asker, typ, struct.pack("<I", fid), cat=17)
