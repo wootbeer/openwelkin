@@ -366,8 +366,10 @@ ok &= check("bad card commands", [admin(f"card {a}")[:5] for a in ("", "crystal"
                                                               "package 5", "credit 5 0", "credit 5 5 5")], ["usage"] * 9)
 ok &= check("cards lists them, without codes", ("#1 500 Crystal, used 2 of 2" in admin("cards"), code in admin("cards")), (True, False))
 ok &= check("a GM can not make cards", gm("card crystal 5"), "not allowed")
-ls.STORE.con.commit()
+with ls.STORE.con:  # commits
+    pass
 kept = b"".join(open(os.path.join(d, f), "rb").read() for d, _, fs in os.walk(ls.STATE_DIR) for f in fs)
+kept += repr(ls.STORE.con.execute("SELECT * FROM gift_cards").fetchall()).encode()  # on MariaDB the rows are not in a file
 ok &= check("no code is written to disk", [c.encode() in kept for c in (code, pkg, gone)], [False] * 3)
 
 # --- the currency exchange ---
@@ -487,6 +489,89 @@ for _ in range(1500):
 ok &= check("1500 random orders and closes: nothing made, nothing lost", (good, everything()), (True, start))
 saved = {(cid, k): v for cid, k, v in ls.STORE.con.execute("SELECT character_id, stat, value FROM stats")}
 ok &= check("and the database says the same", [(saved[s.cid, "points"], saved[s.cid, "money"]) for s in traders[:3]], [has(s) for s in traders[:3]])
+
+
+def full(path, copy):
+    raise ls.db.sqlite3.OperationalError("disk full")
+
+
+kept_backup, ls.db.backup = ls.db.backup, full
+ok &= check("a failed backup says why", [r.endswith("backup failed: disk full") for r in ls.backup_here()], [True, True])
+ls.db.backup = kept_backup
+
+# --- the link to the database drops during a COMMIT: the write may be in or not ---
+class Link:
+    """The database connection, whose first commit fails, after it went in (goes) or instead of that."""
+    def __init__(self, con, goes):
+        self.con, self.goes, self.lost = con, goes, False
+
+    def __enter__(self):
+        self.con.__enter__()
+
+    def __exit__(self, kind, value, tb):
+        error = ls.db.sqlite3.OperationalError("link lost")
+        self.lost = True
+        self.con.__exit__(*(None, None, None) if self.goes else (type(error), error, None))
+        raise error
+
+    def __getattr__(self, name):
+        return getattr(self.con, name)
+
+
+class Away(Link):
+    """The same database for everything else: away from the moment that commit failed."""
+    def __enter__(self):
+        if self.goes.lost:
+            raise ls.db.sqlite3.OperationalError("away")
+        self.con.__enter__()
+
+    def __exit__(self, kind, value, tb):
+        return self.con.__exit__(kind, value, tb)
+
+
+def dropped(goes, away, call):
+    """(what call returns, how many writes are still unsure right after it); then the save thread's next try"""
+    ls.STORE.flush()
+    con = ls.STORE.con
+    ls.MARKET.con = ls.GIFT_CARDS.con = link = Link(con, goes)
+    if away:
+        ls.STORE.con = Away(con, link)
+    try:
+        got = call(), len(ls.STORE.unsure)
+    finally:
+        ls.STORE.con = ls.MARKET.con = ls.GIFT_CARDS.con = con
+    ls.STORE.flush()
+    return got
+
+
+def on_disk(s):
+    rows = dict(ls.STORE.con.execute("SELECT stat, value FROM stats WHERE character_id = ? AND stat IN ('points', 'money')", (s.cid,)).fetchall())
+    return rows["points"], rows["money"]
+
+
+for s in traders[:3]:
+    close(s, SELL), close(s, BUY)
+whole = everything()
+for goes in (True, False):
+    for away in (0, 1):
+        name = f"commit {'went in' if goes else 'lost'}, database {'away' if away else 'back'}: "
+        want = 0 if goes and not away else ls.ERR_UNKNOWN
+        before = has(a)
+        got = dropped(goes, away, lambda: order(a, SELL, 10, 9999))
+        ok &= check(name + "order", (got, mine(a, SELL) is not None, has(a), on_disk(a), everything()),
+                    ((want, away), goes, (before[0] - 10 * goes, before[1]), has(a), whole))
+        if not goes:
+            order(a, SELL, 10, 9999)
+        got = dropped(goes, away, lambda: close(a, SELL))
+        ok &= check(name + "close", (got, mine(a, SELL) is None, has(a) == before, on_disk(a), everything()),
+                    ((want, away), goes, goes, has(a), whole))
+        close(a, SELL)
+        ls.GIFT_CARDS.tried = {}
+        n, new = ls.GIFT_CARDS.make("crystal", 5, 1, "test")
+        got = dropped(goes, away, lambda: ls.GIFT_CARDS.redeem("trader", a.cid, new)[1])
+        ok &= check(name + "gift card", (got, has(a), on_disk(a)), ((0 if want == 0 else ls.GIFT_CARDS.UNKNOWN, away),
+                                                                   (before[0], before[1] + 5 * goes), has(a)))
+        ls.STORE.add_stats(a.cid, money=-5 * goes)
 
 # --- battlefields in the lobby: names, battle time, players per side ---
 def front(typ, fid):

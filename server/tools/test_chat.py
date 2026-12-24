@@ -387,7 +387,8 @@ async def scenario():
     ts.admin("role amy admin")
     await asyncio.sleep(ls.CHAT_EVERY + 0.1)
     say(amy, "!backup")
-    check("an admin can back up", "accounts.db ->" in (await heard(amy, 6))[3])
+    said = (await heard(amy, 6))[3]
+    check("an admin can back up", ("it is in MariaDB" if ls.db.is_mariadb(ls.Accounts.path) else "accounts.db ->") in said, said)
     check("commands are in the admin log", wait_for(lambda: ts.seen("gm amy: backup"), 3))
 
     # --- notices and announcements ---

@@ -931,6 +931,15 @@ reply layout, and answer with real data.
       everyone's saves (each is then tried alone and the bad one waits, logged once), and the save thread never dies.
       Fixed later that day: the gate numbers event log lines itself, so when the link drops during a COMMIT that
       MariaDB applied anyway, writing the batch again adds nothing (it used to write those lines twice)
+- [x] MariaDB again, 2026-12-24: the newer tables (questions, gift cards, exchange) on a real MariaDB 11.8: test_db,
+      test_login (with its 1500 random orders), test_match and test_chat all pass there. Found while reading: when the
+      link dropped during the COMMIT of an exchange order, a closed order or a gift card, the gate took it as not saved.
+      If it was, the player kept the price and had the order too (Crystal or credits made from nothing), or lost what a
+      closed order or a card gave. Now the gate asks the database how it ended (Store.settle / find_out), before
+      every save and trade until it answers; meanwhile the player holds the lesser of the two. The link loss is
+      simulated in tools/test_login.py, in all four ways for each of the three. Also fixed: a backup
+      that failed answered with a Python error instead of the reason (always on MariaDB). test_split, test_failover,
+      test_divisions and test_webadmin were not run on MariaDB
 
 ## Storage (2026-10-30, tested offline)
 - [x] db.py: SQLite. accounts.db (accounts, bans) only on login, characters.db only on the gate, none on game servers

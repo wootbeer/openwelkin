@@ -401,6 +401,14 @@ def write_stats(con, cid, stats):
                     [(cid, k, v) for k, v in stats.items()])
 
 
+def wait_for_writes(con, cid):
+    """MariaDB: wait for a transaction of a lost connection that may still be working on this character's rows, so a
+    read after this sees how it ended (call inside a transaction). SQLite has one writer: nothing to wait for."""
+    if isinstance(con, MariaDB):
+        con.execute("SELECT id FROM characters WHERE id = ? FOR UPDATE WAIT 2", (cid,))
+        con.execute("SELECT value FROM stats WHERE character_id = ? AND stat IN ('points', 'money') FOR UPDATE WAIT 2", (cid,))
+
+
 def add_log_lines(con, lines, keep):
     """lines = (character id, time, kind, text, line id). Keeps the newest `keep` of each (call inside a transaction).
     The caller numbers the lines (next_log_id), so writing a batch again adds nothing: when the link drops during a

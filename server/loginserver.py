@@ -682,6 +682,7 @@ class Store:
         self.names = {}
         self.skeletons = set()  # name_skeleton of every name: a new name may not look like a taken one
         self.broken = set()  # characters whose save failed on its own (logged once)
+        self.unsure = []  # writes that failed but may be in the database: (character id, happened, act), see settle
         if ROLE in ("all", "gate"):
             self.con = db.open_characters(self.path)
             self.reader = db.reader(self.path)
@@ -712,10 +713,36 @@ class Store:
                 db.write_stats(self.con, cid, {k: st[k] for k in keys if k in st})
         db.add_log_lines(self.con, lines, LOG_KEEP)
 
+    def settle(self):
+        """Ask the database about writes that failed without telling whether they went in: when the link to MariaDB
+        drops during a COMMIT, the transaction may be there. act(True or False) then puts it right in memory. Before
+        every save and every trade (call with the lock held); raises while the database is away."""
+        while self.unsure:
+            cid, happened, act = self.unsure[0]
+            with self.con:
+                db.wait_for_writes(self.con, cid)
+                done = happened()
+            del self.unsure[0]
+            act(done)
+
+    def find_out(self, cid, happened, act):
+        """After a failed write (call with the lock held): settle it now, or with the next save if the database is
+        away. Until then memory must hold the lesser of the two, so nothing can be spent twice. True if it is known
+        that the write went in after all."""
+        known = []
+        self.unsure.append((cid, happened, lambda done: (known.append(done), act(done))))
+        self.mark_dirty(cid, stats={"points", "money"})  # keeps the character loaded, and the save thread trying
+        try:
+            self.settle()
+        except db.Error as e:
+            log(f"store: character {cid}: not known yet whether the last write went in: {e!r}")
+        return known == [True]
+
     def save(self):
         """Write what changed now (call with the lock held): all in one transaction. If that fails, each character
         (with its log lines) is tried in its own, so one bad row cannot stop everyone's saves; what still fails waits
         for the next save and is logged once. A failed save raises only when nothing could be written."""
+        self.settle()
         reports = {b: n for b, n in self.done.items() if self.saved.get(b) != n}
         try:
             with self.con:
@@ -1609,6 +1636,7 @@ class GiftCards:
             return None, self.MISSING
         with STORE.lock:
             try:
+                STORE.settle()
                 card = db.gift_card(self.con, self.hash(code))
                 if not card:
                     return None, self.MISSING
@@ -1625,21 +1653,33 @@ class GiftCards:
                 if pkg and len(STORE.items(cid)) >= GIFT_ITEMS:
                     return None, 24009
                 STORE.save()  # a new character's row has to be there first
+            except db.Error as e:
+                log(f"gift card: {e!r}")
+                return None, self.UNKNOWN
+            text = self.what(kind, amount)
+
+            def give(used):
+                if not used:
+                    return
+                try:
+                    if pkg:
+                        STORE.buy(cid, package_items(pkg), "money", 0)
+                    else:
+                        STORE.add_stats(cid, **{"money" if kind == "crystal" else "points": amount})
+                        STORE.save()
+                except db.Error as e:  # still in memory: the save thread tries again
+                    log(f"store: save failed: {e!r}")
+                STORE.add_log(cid, f"Gift card #{n}: {text}")
+
+            try:
                 with self.con:
                     db.use_gift_card(self.con, n, account, cid, int(time.time()))
             except db.Error as e:
                 log(f"gift card: {e!r}")
+                if STORE.find_out(cid, lambda: db.gift_card_used(STORE.con, n, account), give):
+                    return text, 0
                 return None, self.UNKNOWN
-            if pkg:
-                STORE.buy(cid, package_items(pkg), "money", 0)
-            else:
-                STORE.add_stats(cid, **{"money" if kind == "crystal" else "points": amount})
-                try:
-                    STORE.save()
-                except db.Error as e:  # still in memory: the save thread tries again
-                    log(f"store: save failed: {e!r}")
-            text = self.what(kind, amount)
-            STORE.add_log(cid, f"Gift card #{n}: {text}")
+            give(True)
             return text, 0
 
 
@@ -1660,11 +1700,21 @@ class Market:
         st = STORE.by_id(cid).setdefault("stats", {})
         return st, st.get("points", START_POINTS), st.get("money", START_MONEY)
 
+    @staticmethod
+    def add(cid, points=0, money=0):
+        st = STORE.by_id(cid)["stats"]
+        st["points"], st["money"] = st.get("points", START_POINTS) + points, st.get("money", START_MONEY) + money
+
     def place(self, account, cid, side, amount, price):
         """(error code or 0, {(character id, side) of other players' orders it traded with})"""
         if side not in self.NO_ORDER or not self.AMOUNT[0] <= amount <= self.AMOUNT[1] or not 1 <= price <= self.PRICE_MAX:
             return self.BAD_AMOUNT, set()
         with STORE.lock:
+            try:
+                STORE.settle()
+            except db.Error as e:
+                log(f"market: {e!r}")
+                return ERR_UNKNOWN, set()
             st, points, money = self.balances(cid)
             if rank_for(st.get("honor", 0)) < GIFT_RANK:  # as for gifts: no new accounts made for their first Crystal
                 return self.NO_RANK, set()
@@ -1675,13 +1725,22 @@ class Market:
                     return self.NO_POINTS if side == db.SELL else self.NO_CRYSTAL, set()
                 left = {"points": points - amount} if side == db.SELL else {"money": money - amount * price}
                 STORE.save()  # a new character's row has to be there first
+            except db.Error as e:
+                log(f"market: order not saved: {e!r}")
+                return ERR_UNKNOWN, set()
+            met = set()
+            try:
                 with self.con:
                     db.write_stats(self.con, cid, left)
                     n = db.add_market_order(self.con, cid, side, amount, price, int(time.time()))
                     met = self.trade(account, cid, n, side, amount, price)
             except db.Error as e:
                 log(f"market: order not saved: {e!r}")
-                return ERR_UNKNOWN, set()
+                st.update(left)  # paid until it is known that there is no order
+                paid = {"points": amount} if side == db.SELL else {"money": amount * price}
+                if not STORE.find_out(cid, lambda: db.market_order(STORE.con, cid, side) is not None,
+                                      lambda there: there or self.add(cid, **paid)):
+                    return ERR_UNKNOWN, set()
             st.update(left)
             return 0, met
 
@@ -1709,18 +1768,25 @@ class Market:
         """Take an order out, traded or not: what it holds goes to the player. Returns an error code or 0."""
         with STORE.lock:
             try:
+                STORE.settle()
                 order = db.market_order(self.con, cid, side)
                 if not order or order[0] != n:
                     return self.NO_ORDER.get(side, 36000)
                 st, points, money = self.balances(cid)
                 back = {"points": points + order[5], "money": money + order[6]}
                 STORE.save()
+            except db.Error as e:
+                log(f"market: order not closed: {e!r}")
+                return ERR_UNKNOWN
+            try:
                 with self.con:
                     db.write_stats(self.con, cid, back)
                     db.delete_market_order(self.con, n)
             except db.Error as e:
                 log(f"market: order not closed: {e!r}")
-                return ERR_UNKNOWN
+                gone = STORE.find_out(cid, lambda: (db.market_order(STORE.con, cid, side) or (0,))[0] != n,
+                                      lambda gone: gone and self.add(cid, order[5], order[6]))
+                return 0 if gone else ERR_UNKNOWN
             st.update(back)
             return 0
 
@@ -7642,7 +7708,7 @@ def backup_here():
             try:
                 db.backup(path, copy)
                 rows.append(f"{name} -> {copy}")
-            except (OSError, db.Error) as e:
+            except (OSError, *db.Error) as e:
                 rows.append(f"{name}: backup failed: {e}")
     return rows
 
