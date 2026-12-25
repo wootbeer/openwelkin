@@ -228,6 +228,25 @@ def help_log():
           and ls.STORE.help_log(cid, seen=ls.TUTORIAL_EVENT) == f"{ls.TUTORIAL_EVENT}|")
 
 
+def daily_missions():
+    """A mission is paid once, also when the server restarts in between."""
+    cid = ls.STORE.create("mia", "Mike", gender=0, model=0, state=1, raw="")
+    ls.DAILY_MISSIONS = True
+    _, stat, goal, unit, text, pay = ls.missions()[0]
+    ls.STORE.add_stats(cid, **{stat: goal * unit - 1})
+    reopen()
+    check("mission: progress is kept after a restart, nothing paid yet", ls.STORE.stats(cid)["money"] == ls.START_MONEY
+          and ls.mission_states(ls.STORE.stats(cid))[0] == (ls.MISSION_OPEN, f"{goal - 1} / {goal}"))
+    ls.STORE.add_stats(cid, **{stat: unit})
+    check("mission: done and paid", ls.STORE.stats(cid)["money"] == ls.START_MONEY + pay
+          and any(text in line[2] for line in ls.STORE.event_log(cid)))
+    reopen()
+    ls.STORE.add_stats(cid, **{stat: goal * unit})
+    check("mission: not paid again after a restart", ls.STORE.stats(cid)["money"] == ls.START_MONEY + pay
+          and ls.mission_states(ls.STORE.stats(cid))[0][0] == ls.MISSION_DONE)
+    ls.DAILY_MISSIONS = False
+
+
 def rollback():
     """A failed save loses nothing: the change is kept and written by the next one."""
     cid = ls.STORE.create("carl", "Charlie", gender=0, model=0, state=1, raw="")
@@ -462,6 +481,7 @@ def main():
             mariadb()
         accounts()
         help_log()
+        daily_missions()
         rollback()
         loading()
         importing()

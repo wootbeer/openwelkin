@@ -93,6 +93,9 @@
   - [ReceiveTeamInvite](#m-15-15085) `(15,15085)`
   - [TeamChange](#m-21-21074) `(21,21074)`
   - [Task\_GetHoldTask](#m-20-20116) `(20,20116)`
+  - [TaskListUpdate (daily missions)](#m-20-20138) `(20,20138)`
+  - [TaskStateChange](#m-20-20139) `(20,20139)`
+  - [TaskRemove](#m-20-20009) `(20,20009)`
   - [CS\_GetTaskServerAfficheList](#m-21-21048) `(21,21048)`
   - [GS\_RequestSuiteInSelling](#m-24-24028) `(24,24028)`
   - [Buy a package](#m-24-24029) `(24,24029)`
@@ -1253,6 +1256,45 @@ u32 n | n x ( str token | str name | str info | u32 type | u32 mode | i32 time
 ```
 
 Held missions. Asked once in the hall, request body `u32 0`. The client clears its held missions first, then adds each snapshot with MissionManager::AddHoldMission (observer Game.dll 0x106df7e0); a nonzero result is only logged. A body under 4 bytes reads the count from stack junk and loops on huge allocations: always send the count. No event envelope. The emulator has no missions and answers `u32 0`.
+
+<a name="m-20-20138"></a>
+#### TaskListUpdate (daily missions) `(20,20138)`
+
+*S→C · from the code*
+
+```text
+u32 n | n x (str id | u8 type | str goal | str reward | u8 state | [state 1: str | str])
+```
+
+Adds missions to the client's TaskManager (TaskListUpdateObserver, Game.dll 0x103ee7c0); a known id is replaced. Like the rest of catalog 20 it has no event envelope. Not related to the held missions of [20116](#m-20-20116), whose windows this client never opens.
+
+Type: 1 Daily, 2 Newbie, 3 national holiday, 4 Grand Battlefield phase, 5 event, 101 to 105 Daily Online / Killing / Weapon / Target / Battle. State: 1 shows the two strings put together as the status, 2 In Process, 3 Completed, 4 Uncompleted.
+
+Shown in the lobby ("Goal: ..." and "Reward: ...", CNewHallUI::SetTodatTask), in the "My Mission" window (dialog 0x7f), which opens at every such message outside a battle while there is a mission of a type other than 5, in battle as "Receive new missions", and in the Record window as "Today Mission", done / all of type 1. When it enters the hall the client drops type 4 and the completed ones itself.
+
+The emulator (`MW_DAILY_MISSIONS=1`) sends three of type 1 with their progress after 20116, once per login and on a new day. Not tried in game.
+
+<a name="m-20-20139"></a>
+#### TaskStateChange `(20,20139)`
+
+*S→C · from the code*
+
+```text
+u32 n | n x (str id | u8 state | [state 1: str | str])
+```
+
+New state of missions the client has (TaskStateChangeObserver, Game.dll 0x103eed00); unknown ids are skipped. State and strings as in [20138](#m-20-20138).
+
+<a name="m-20-20009"></a>
+#### TaskRemove `(20,20009)`
+
+*S→C · from the code*
+
+```text
+str id
+```
+
+Takes one mission away (TaskRemoveObserver, Game.dll 0x103ee700). Also in this family, not used: (20,20007) str text | u32 picture and title set | f32 seconds, a message in battle (0x103ee500); (20,20008) str | str is only written to the client's log.
 
 <a name="m-21-21048"></a>
 #### CS\_GetTaskServerAfficheList `(21,21048)`

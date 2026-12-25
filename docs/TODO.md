@@ -233,6 +233,12 @@ reply layout, and answer with real data.
 ## Tasks / announcements / social
 - [x] (20,20116) Task_GetHoldTask: asked once in the hall (body u32 0); answered with an empty list, there are no
       missions yet. The reply is u32 n | n x Mission snapshot (Mission::WriteSnapshot reads it)
+- [ ] Daily missions, 2026-12-25, offline: the client shows missions the server pushes (20,20138 / 20139 / 20009, docs/PROTOCOL.md):
+      lobby panel, "My Mission" window, "Today Mission" in the Record window. Built: three a day, the same for
+      everyone (MISSIONS in loginserver.py), counted with the daily stats and paid in Crystal with the same save
+      (MW_DAILY_MISSIONS=1, off by default; tools/test_login.py, test_db.py). In game: do the panel and the window
+      show, does the panel empty as missions get done, does the Record window count them. If fine, on by default
+- [x] The lobby's Battle Report (14,14057) counts today, 2026-12-25, offline: it showed totals of all time as "today"
 - [x] (21,21047) UpdateAllAnnouncement
 - [ ] (21,21048) CS_GetTaskServerAfficheList
 - [x] (21,21069) CS_AckTradeRes: one u32, read and dropped
@@ -282,8 +288,9 @@ reply layout, and answer with real data.
       makes (no caller of their constructor): the old hall map, division info (dialog 0x22), structure and battlefield
       windows. The Training Center (18025, dialog 0x5e) is never shown. 13039, asked after making a division, is
       your own titles (u32 n | n x (u32 | u16 title | u8 kind | u8), character +0xc4, also at the end of CharacterOnline);
-      in this client only the nameplate icon of title 1 (a corps rank) uses them, so the empty list is fine. Not gone
-      through: tasks (catalog 20) and rooms (catalog 32)
+      in this client only the nameplate icon of title 1 (a corps rank) uses them, so the empty list is fine. The
+      senders of catalog 20 (accept, give up, prolong a mission) and 32 (rooms) are in windows this client never makes
+      (MFChiefTask, MFCorpsTask, CRoomListUI) or never shows (CSelfCorpUI), or in functions nobody calls
 - [x] (24,24006) GS_UpdateItemInUse
 - [x] (24,24008) GS_RequestAllGoodsFlyweight
 - [x] (24,24010) GS_UpdateGoodsInSell

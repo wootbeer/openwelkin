@@ -761,7 +761,8 @@ async def commanders(amy, cara):
 
 
 def main():
-    env = dict(os.environ, MW_STATE_DIR=os.path.join(ts.root, "login"), MW_MATCH_PLAYERS="2", MW_HELP_TIPS="1")
+    env = dict(os.environ, MW_STATE_DIR=os.path.join(ts.root, "login"), MW_MATCH_PLAYERS="2", MW_HELP_TIPS="1",
+               MW_DAILY_MISSIONS="1")
     os.makedirs(env["MW_STATE_DIR"], exist_ok=True)
     proc = subprocess.Popen([sys.executable, "-u", os.path.join(ts.SERVER, "loginserver.py")], env=env, text=True,
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

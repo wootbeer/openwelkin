@@ -539,7 +539,7 @@ TOP_ROWS, TOP_EVERY = 20, 60.0  # rows on a Ranking tab, seconds a sorted list i
 CACHE_ACCOUNTS = 5000  # gate: accounts kept loaded after use; online ones always are
 # Ranking periods, as the client numbers them: 1 Total, 2 Monthly, 3 Weekly, 4 Daily. Each of PERIOD_STATS is also
 # counted per period in stats "<stat>_<period>", next to "at_<period>", the period it counts (server local time).
-PERIOD_STATS = ("honor", "kills", "crystal")
+PERIOD_STATS = ("honor", "kills", "crystal", "deaths", "battle_time", "missions")
 PERIODS = {2: "month", 3: "week", 4: "day"}
 
 
@@ -553,6 +553,67 @@ def period_now(name, now=None):
     t = time.localtime(now)
     day = datetime.date(t.tm_year, t.tm_mon, t.tm_mday).toordinal()  # day 1, 0001-01-01, was a Monday
     return {"day": day, "week": (day - 1) // 7, "month": t.tm_year * 12 + t.tm_mon - 1}[name]
+
+
+def today(stats, stat):
+    """What was counted of a stat today (server local time)."""
+    return stats.get(f"{stat}_day", 0) if stats.get("at_day") == period_now("day") else 0
+
+
+# Daily missions: the client only shows what the server sends (the lobby's mission panel, a window at login, "Today
+# Mission" in the Record window), so what they ask and pay is the emulator's own. The same three for everyone, new at
+# midnight (server local time). Stat missions_day keeps which are paid, one bit each. Off until seen in the real game.
+DAILY_MISSIONS = os.environ.get("MW_DAILY_MISSIONS") == "1"
+MISSIONS = [  # stat, goal per day of the cycle, what one of the goal is in the stat, text, Crystal
+    ("kills", (5, 10, 15, 20), 1, "Destroy {} robots", 300),
+    ("battle_time", (15, 10, 30, 20, 10), 60, "Fight for {} minutes", 300),
+    ("honor", (150, 100, 200), 1, "Earn {} honor in battle", 500),
+]
+MISSION_EVERYDAY = 1  # the client's mission type: "Daily", the only one the Record window counts
+MISSION_OPEN, MISSION_DONE = 1, 3  # its states: 1 shows our own progress text, 3 "Completed"
+
+
+def missions(day=None):
+    """The missions of a day: [(id, stat, goal, unit, text, Crystal)]."""
+    day = day or period_now("day")
+    return [(f"{day}-{n}", stat, goals[day % len(goals)], unit, text.format(goals[day % len(goals)]), pay)
+            for n, (stat, goals, unit, text, pay) in enumerate(MISSIONS)]
+
+
+def mission_states(stats):
+    """Today's missions for these stats: [(state, "3 / 10")]."""
+    paid = int(today(stats, "missions"))
+    return [(MISSION_DONE if paid >> n & 1 else MISSION_OPEN,
+             f"{max(0, min(int(today(stats, stat) // unit), goal))} / {goal}")
+            for n, (_, stat, goal, unit, _, _) in enumerate(missions())]
+
+
+def mission_state_body(state, progress):
+    """u8 state | with state 1 only: two strings the client puts together."""
+    return struct.pack("<B", state) + (wstr(progress) + wstr("") if state == MISSION_OPEN else b"")
+
+
+def missions_body(stats):
+    """TaskListUpdate (20,20138), TaskListUpdateObserver 0x103ee7c0: u32 n | n x (str id | u8 type | str goal |
+    str reward | state as above)."""
+    rows = [wstr(mid) + struct.pack("<B", MISSION_EVERYDAY) + wstr(text) + wstr(f"{pay} Crystal")
+            + mission_state_body(*state) for (mid, _, _, _, text, pay), state in zip(missions(), mission_states(stats))]
+    return struct.pack("<I", len(rows)) + b"".join(rows)
+
+
+def tell_missions(account, cid, before, after, paid):
+    """Send a player what changed in its missions (gate): TaskStateChange (20,20139), 0x103eed00: u32 n | n x (str id |
+    state). May be called with GAME_LOCK held, so like tell_session it takes no lock."""
+    session = ONLINE.get(account)
+    if not session or not session.character or session.character["id"] != cid:
+        return
+    rows = [wstr(m[0]) + mission_state_body(*new) for m, old, new in zip(missions(), before, after) if new != old]
+    if rows and session.missions_day == period_now("day"):
+        session.push(20, 20139, struct.pack("<I", len(rows)) + b"".join(rows))
+    for text, pay in paid:
+        session.chat_line(21200, "Server", f"Mission completed: {text}. You receive {pay} Crystal.")
+
+
 TALENT_COST = 1  # talent points per level
 TALENT_RESET_CRYSTAL, TALENT_RESET_WAIT = 1000, 86400  # price of forgetting talents, seconds before doing it again
 LOG_KEEP = 100   # event log lines kept per character
@@ -924,6 +985,7 @@ class Store:
                 return
             st = c.setdefault("stats", {})
             touched = set(deltas)
+            before = mission_states(st) if DAILY_MISSIONS else None
             for k, v in deltas.items():
                 st[k] = st.get(k, START_MONEY if k == "money" else START_POINTS if k == "points" else 0) + v
             counted = [k for k, v in deltas.items() if v and by_period(k)]
@@ -940,7 +1002,28 @@ class Store:
                 for k in counted:
                     st[f"{k}_{p}"] = st.get(f"{k}_{p}", 0) + deltas[k]
                     touched.add(f"{k}_{p}")
+            paid = self.pay_missions(cid, st, touched) if DAILY_MISSIONS and counted else []
             self.mark_dirty(cid, stats=touched)
+            changed = DAILY_MISSIONS and counted and self.pays_missions
+            after = mission_states(st) if changed else None
+        if changed and after != before:
+            tell_missions(self.account_of(cid), cid, before, after, paid)
+
+    pays_missions = True  # not on a game server: the gate gets the same stats from it
+
+    def pay_missions(self, cid, st, touched):
+        """Pay the missions these stats just finished (call with the lock held): [(text, Crystal)]. The mark that one is
+        paid is saved together with the Crystal and the stats that finished it."""
+        paid = []
+        for n, (_, stat, goal, unit, text, pay) in enumerate(missions() if self.pays_missions else ()):
+            marks = int(today(st, "missions"))
+            if today(st, stat) >= goal * unit and not marks >> n & 1:
+                st["missions_day"] = marks | 1 << n
+                st["money"] = st.get("money", START_MONEY) + pay
+                touched |= {"missions_day", "money"}
+                self.add_log(cid, f"Mission completed: {text} (+{pay} crystal)")
+                paid.append((text, pay))
+        return paid
 
     def buy(self, cid, item, field, price, to=None):
         """Charge price from stats[field] and add item (or a list of items) to the character's items, or to those of
@@ -2166,6 +2249,7 @@ class Session:
         self.gm_level = 0  # GM_LEVEL of the account's role when it logged in; the client opens its / commands with it
         self.character, self.next_chat, self.next_contact, self.next_division = None, 0.0, 0.0, 0.0
         self.next_service, self.next_card, self.next_order = 0.0, 0.0, 0.0
+        self.missions_day = None  # the day whose daily missions this client has
         self.match = None  # (game server, match id) while in a battle: only the game server knows who shares a match
         self.squad = None  # (game server, match id, side, number) while in a battle squad, for squad chat
         self.send_lock = threading.Lock()
@@ -2345,6 +2429,7 @@ class Session:
         if not self.character:
             threading.Thread(target=self.outbox_loop, daemon=True).start()
         self.character = c
+        self.missions_day = None
         body = (struct.pack("<IBIIB", c["id"], nation_of(c["id"]) or c["state"], 0, DIVISIONS.of(c["id"]), self.gm_level) + wstr(c["name"]) + wstr("")
                 + struct.pack("<BBI", rank_for(STORE.stats(c["id"]).get("honor", 0)), c["gender"], c["model"])
                 + wstr("") + wstr("") + wstr("")
@@ -2466,16 +2551,28 @@ class Session:
         # first, then Task_GetHoldTask_Observer (Game.dll 0x106df7e0) reads u32 n | n x Mission snapshot into
         # MissionManager::AddHoldMission. There are no missions here, so the count is 0. The count must be sent: with
         # under 4 bytes the observer takes it from stack junk. Catalog 20 has no event envelope.
+        # The daily missions are another list (TaskManager), pushed after this one: at the first visit of the hall and
+        # on a new day. Each push opens the client's "My Mission" window, so not on every way back from a battle, and
+        # not with everything done.
         self.reply(msg, struct.pack("<I", 0))
+        day = period_now("day")
+        if not DAILY_MISSIONS or not self.character or self.missions_day == day:
+            return
+        for mid, *_ in missions(self.missions_day) if self.missions_day else ():
+            self.push(20, 20009, wstr(mid))  # TaskRemove, 0x103ee700
+        self.missions_day = day
+        st = STORE.stats(self.character["id"])
+        if any(state != MISSION_DONE for state, _ in mission_states(st)):
+            self.push(20, 20138, missions_body(st))
 
     def on_today_military(self, msg):
         # CGS_GetCharacterTodayMilitary (14,14057): reply = 10 x u32 (stTodayMilitary) -> CNewHallUI::SetTodayMilitary,
         # the hall's Battle Report panel: battlefield time (s) | kills | deaths | honor | crystal, then the same five
-        # for arena (the panel adds the two honor and the two crystal values). We report lifetime totals as "today".
+        # for arena (the panel adds the two honor and the two crystal values).
         cid = struct.unpack_from("<I", msg.body)[0] if len(msg.body) >= 4 else 0
         st = STORE.stats(cid) if self.own_character(cid) else {}  # only your own: it shows crystal won
-        self.reply(msg, struct.pack("<10I", int(st.get("battle_time", 0)), st.get("kills", 0), st.get("deaths", 0),
-                                    st.get("honor", 0), st.get("crystal", 0), 0, 0, 0, 0, 0))
+        self.reply(msg, struct.pack("<10I", *(min(max(int(today(st, k)), 0), 0xFFFFFFFF) for k in (
+            "battle_time", "kills", "deaths", "honor", "crystal")), 0, 0, 0, 0, 0))
 
     def on_exploit(self, msg):
         # CG_Character_Get_Exploit (14,14010), request: u32 character id. Reply: u32 exploit (shown as "exploit /
@@ -2491,8 +2588,9 @@ class Session:
         # With 1, AddFirstEventContent (0x106a3620) shows the tip of an event the first time it happens and sends the
         # log back with (14,14060); with 0 it does nothing.
         # At rank level 1 the client adds event 10100 if the log lacks it and then plays the tutorial video. Without
-        # tips it does not send that back, so the server marks 10100 as seen when it answers a character at rank level 1 (the rank CharacterOnline sends, which the client checks
-        # at character +0x44): the video plays once there, not at every login. Real client 2026-11-20: at hall login
+        # tips it does not send that back, so the server marks 10100 as seen when it answers a character at rank level 1
+        # (the rank CharacterOnline sends, which the client checks at character +0x44): the video plays once there, not at
+        # every login. Real client 2026-11-20: at hall login
         # Game +0x2c8 is 0x2776 when this answer arrives, and the client then skips the video branch altogether, so
         # it plays no video from here either way; the log is kept right in case another state reaches it.
         cid = struct.unpack_from("<I", msg.body)[0] if len(msg.body) >= 4 else 0
@@ -2855,6 +2953,10 @@ class Session:
             self.chat_line(21200, "Server", f"You can not chat {fmt_until(muted)}")
             return None
         return (text, off) if text else None
+
+    def push(self, catalog, type_, body):
+        self.outbox.append(Message(catalog, type_, flags=MSG_MULTI1, multi=0, body=body))
+        self.outbox_ready.set()
 
     def chat_line(self, type_, name, text, cid=0):
         self.outbox.append(Message(21, type_, flags=MSG_MULTI1, multi=0,
@@ -3546,8 +3648,7 @@ class Session:
         with ONLINE_LOCK:
             s = next((s for s in ONLINE.values() if s.character and s.character["id"] == cid), None)
         if s:
-            s.outbox.append(Message(catalog, type_, flags=MSG_MULTI1, multi=0, body=body))
-            s.outbox_ready.set()
+            s.push(catalog, type_, body)
 
     def push_division(self, cid, did):
         """Tell an online character its division changed (TeamChange)."""
@@ -4301,6 +4402,7 @@ def place_in_game(account, cid, bfid, gm_level=0):
 class RemoteStore(Store):
     """game: the characters of players the gate announced. Changes are made here and reported to the gate, which
     owns characters.db. Each report is kept until the gate says it is on disk, and sent again after a lost link."""
+    pays_missions = False
     KEEP = 50000  # reports kept while the gate is away; past that the oldest go
     lost = 0
 

@@ -167,6 +167,96 @@ own.account = "richacct"
 own.handle(ls.Message(24, 24019, token=1, flags=ls.MSG_REQUEST, body=struct.pack("<I", rich)))
 ok &= check("your own money reads right", own.sent[-1].body, struct.pack("<I", int(ls.STORE.stats(rich)["money"])))
 
+# today's battle report, and the daily missions (MW_DAILY_MISSIONS)
+ls.STORE.add_stats(rich, kills=2, deaths=1, honor=20, crystal=10, battle_time=61.5)
+own.handle(ls.Message(14, 14057, token=1, flags=ls.MSG_REQUEST, body=struct.pack("<I", rich)))
+ok &= check("the battle report counts today", struct.unpack("<10I", own.sent[-1].body), (61, 2, 1, 20, 10, 0, 0, 0, 0, 0))
+with ls.STORE.lock:  # as if that was yesterday
+    ls.STORE.by_id(rich)["stats"]["at_day"] -= 1
+own.handle(ls.Message(14, 14057, token=1, flags=ls.MSG_REQUEST, body=struct.pack("<I", rich)))
+ok &= check("and yesterday no longer", own.sent[-1].body, bytes(40))
+
+
+def pushed(session):
+    out = [(m.catalog, m.type, m.body) for m in session.outbox]
+    session.outbox.clear()
+    return out
+
+
+def mission_rows(body, whole):
+    """[(id, state, progress)] of a 20138 (whole) or 20139 body, which must end where the client stops reading."""
+    rows, off = [], 4
+    for _ in range(struct.unpack_from("<I", body)[0]):
+        mid, off = ls.read_wstr(body, off)
+        if whole:
+            assert body[off] == ls.MISSION_EVERYDAY
+            _, off = ls.read_wstr(body, off + 1)
+            _, off = ls.read_wstr(body, off)
+        state, progress, off = body[off], "", off + 1
+        if state == ls.MISSION_OPEN:
+            a, off = ls.read_wstr(body, off)
+            b, off = ls.read_wstr(body, off)
+            progress = a + b
+        rows.append((mid, state, progress))
+    assert off == len(body)
+    return rows
+
+
+hold = ls.Message(20, 20116, token=1, flags=ls.MSG_REQUEST, body=bytes(4))
+own.character = ls.STORE.by_id(rich)
+ls.ONLINE["richacct"] = own
+own.handle(hold)
+ls.STORE.add_stats(rich, kills=1)
+ok &= check("missions off: nothing is sent", pushed(own), [])
+ls.DAILY_MISSIONS = True
+own.handle(hold)
+got = pushed(own)
+ok &= check("missions: the list comes after the held missions", ([g[:2] for g in got], own.sent[-1].body), ([(20, 20138)], bytes(4)))
+(kid, _, kills, _, _, kpay), (tid, _, mins, unit, _, _), (hid, _, honor, _, _, _) = ls.missions()
+ok &= check("missions: open, with what was done today", mission_rows(got[0][2], True),
+            [(kid, 1, f"1 / {kills}"), (tid, 1, f"0 / {mins}"), (hid, 1, f"0 / {honor}")])
+own.handle(hold)
+ok &= check("missions: not sent again on the way back from a battle", pushed(own), [])
+money = ls.STORE.stats(rich).get("money", ls.START_MONEY)
+ls.STORE.add_stats(rich, kills=1, battle_time=5)
+got = pushed(own)
+ok &= check("missions: only a change is sent", (len(got), got[0][:2], mission_rows(got[0][2], False)),
+            (1, (20, 20139), [(kid, 1, f"2 / {kills}")]))
+ls.STORE.add_stats(rich, deaths=1, battle_time=5)
+ok &= check("missions: nothing new, nothing sent", pushed(own), [])
+ls.STORE.add_stats(rich, kills=kills - 2)
+got = pushed(own)
+ok &= check("missions: done and paid", (mission_rows(got[0][2], False), got[1][:2], ls.STORE.stats(rich)["money"] - money),
+            ([(kid, 3, "")], (21, 21200), kpay))
+ls.STORE.add_stats(rich, kills=50)
+ok &= check("missions: paid once", (pushed(own), ls.STORE.stats(rich)["money"] - money), ([], kpay))
+ls.STORE.add_stats(rich, honor=honor, battle_time=mins * 60)
+ok &= check("missions: all done", (len(pushed(own)), ls.STORE.stats(rich)["money"] - money),
+            (3, sum(m[5] for m in ls.missions())))
+own.missions_day = None
+own.handle(hold)
+ok &= check("missions: no window when all are done", pushed(own), [])
+with ls.STORE.lock:
+    ls.STORE.by_id(rich)["stats"]["at_day"] -= 1
+own.missions_day = ls.period_now("day") - 1
+own.handle(hold)
+got = pushed(own)
+ok &= check("missions: a new day takes the old ones away and brings new ones",
+            ([g[1] for g in got], got[0][2], [r[1] for r in mission_rows(got[-1][2], True)]),
+            ([20009] * 3 + [20138], ls.wstr(ls.missions(own.missions_day - 1)[0][0]), [1, 1, 1]))
+ls.STORE.add_stats(rich, kills=1)
+ok &= check("missions: and starts from nothing", mission_rows(pushed(own)[0][2], False), [(kid, 1, f"1 / {kills}")])
+second = ls.STORE.create("richacct", "Richard", gender=1, model=1, state=1, raw="")
+ls.STORE.add_stats(second, kills=kills)
+ok &= check("missions: another character of the account changes nothing here", pushed(own), [])
+remote = ls.RemoteStore()
+remote.announce("richacct", {"id": rich, "name": "Rich", "stats": {}})
+remote.add_stats(rich, kills=kills)
+ok &= check("missions: a game server pays nothing itself, the gate does",
+            (remote.stats(rich)["money"], [r[1] for r in remote.unsent]), (ls.START_MONEY, ["stats"]))
+ls.DAILY_MISSIONS = False
+del ls.ONLINE["richacct"]
+
 # TCP connections per address are capped (loopback is this machine)
 taken = [ls.take_ip("8.8.8.8") for _ in range(ls.MAX_CONNECTIONS_PER_IP + 1)]
 ok &= check("connections from one address capped", taken.count(True), ls.MAX_CONNECTIONS_PER_IP)
