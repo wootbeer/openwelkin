@@ -1569,6 +1569,96 @@ ok &= check("a pick restarts the speed check at the station (the client moves it
 step(ls.RESPAWN_DELAY + 0.1)
 ok &= check("and you respawn at its produce point", not pa.player_dead and pa.pos == (
     own["respawn"][0], own["respawn"][1] + ls.SPAWN_DROP, own["respawn"][2]))
+# a platform of no side can be taken at its camp's control computer: B, (9,40011)
+def skill_msg(peer, sid=None, pos=None):
+    return struct.pack("<I6fIf", sid or peer.player_rid + 11, *(pos or peer.pos), 0, 0, 1, 0xFFFFFFFF, 0.0)
+
+
+def camp(nation, x, **control):
+    return dict(station(nation, x), control=dict({"name": "Esb_Camp_Energy", "pos": [x, 55, 0], "crack": [x + 2, 55, 0],
+                                                  "radius": 2.0}, **control))
+
+
+ok &= check("bad control computers give no stations", all(ls.parse_stations([camp(1, 0, **c)]) == [] for c in (
+    {"name": "Esb_Door"}, {"pos": [0, 0]}, {"crack": [0, 0, float("inf")]}, {"radius": "x"})))
+ls.STATIONS["B01"] = ls.parse_stations([camp(ls.FEDERAL, 100), camp(ls.ALLIANCE, 200), camp(1, 300), camp(1, 400)])
+for addr in list(server.peers):
+    server.close(server.peers[addr], "test over")
+step()
+ls.MATCHES.clear()
+ls.STORE.by_id(b_cid)["model"] = ls.ALLIANCE
+before = len(got(A, 50001))
+pa = join_front(A, a_cid)
+pb = join_front(B, b_cid)
+m = pa.match
+own, theirs, city, city2 = m.stations
+made = [struct.unpack_from("<III", b) for b in got(A, 50001)[before:]]
+ok &= check("the control computers of the camps in between are shown, not the bases' own",
+            [i[2] for i in made if i[1] == 402001] == [city["control"]["esb"], city2["control"]["esb"]])
+skill = struct.pack("<iI", 909101, pa.player_rid + 11) + ls.snapshots.skill()
+robots = {struct.unpack_from("<I", b, 8)[0]: b for b in got(A, 50001)[before:]}
+ok &= check("only your own robot can crack", robots[pa.player_rid].endswith(skill + b"\0")
+            and robots[pb.player_rid].endswith(struct.pack("<i", -1) + b"\0"))
+
+
+def crack(addr, peer, st=None, **kw):
+    if st:
+        peer.pos = tuple(st["control"]["crack"])
+    n = len(got(addr, 50011)), len(got(addr, 50012))
+    msg(addr, 40011, skill_msg(peer, **kw))
+    return len(got(addr, 50011)) - n[0], len(got(addr, 50012)) - n[1]
+
+
+pa.pos = (city["control"]["crack"][0] + 7.0, 55.0, 0.0)
+ok &= check("too far from the computer: refused, ready again", crack(A, pa) == (0, 1))
+ok &= check("nor at the bases' own", crack(A, pa, theirs) == (0, 1) and crack(A, pa, own) == (0, 1))
+ok &= check("another skill or a short message is ignored", crack(A, pa, city, sid=pa.player_rid + 12) == (0, 0)
+            and msg(A, 40011, b"\0" * 8) is None and getattr(pa, "crack", None) is None)
+ok &= check("a made up position is refused", crack(A, pa, city, pos=(1e6, 0, 0)) == (0, 1)
+            and crack(A, pa, city, pos=(float("nan"), 0, 0)) == (0, 1))
+ls.ROBOT_BODY[ls.player_robot(a_cid)], body_kind = (2, ""), ls.ROBOT_BODY.get(ls.player_robot(a_cid))
+ok &= check("a heavy robot can not crack", crack(A, pa, city) == (0, 1))
+if body_kind is None:
+    del ls.ROBOT_BODY[ls.player_robot(a_cid)]
+else:
+    ls.ROBOT_BODY[ls.player_robot(a_cid)] = body_kind
+ok &= check("at a camp of no side it starts", crack(A, pa, city) == (1, 0)
+            and got(A, 50211)[-1] == struct.pack("<3f", ls.CRACK_SECONDS, 0.0, 1.0))
+ok &= check("one player at a time", crack(B, pb, city) == (0, 1) and crack(A, pa, city) == (0, 0))
+step(ls.CRACK_SECONDS / 2)
+msg(A, 40012, skill_msg(pa) + b"\0")
+step(ls.CRACK_SECONDS)
+ok &= check("stopping half way leaves it as it was", city["nation"] == 1 and len(got(A, 50212)) == 1 and not city["cracker"])
+crack(A, pa, city)
+pa.pos = (0.0, 55.0, 0.0)
+step(ls.CRACK_EVERY + 0.1)
+ok &= check("walking away stops it", pa.crack is None and city["nation"] == 1 and len(got(A, 50212)) == 2)
+crack(A, pa, city)
+step(ls.CRACK_SECONDS + 0.1)
+owner = [struct.pack("<II", o, ls.FEDERAL) for o in (city["control"]["esb"], city["esb"])]
+ok &= check("then it is your side's, for everyone", city["nation"] == ls.FEDERAL and got(A, 50213)[-2:] == owner
+            and got(B, 50213)[-2:] == owner and got(B, 50324)[-1] == ls.wstr("Outpost 3") and pa.crack is None)
+ok &= check("the side can use and respawn at it", ls.station_for(pa, city["fid"]) is city
+            and len(ls.reborn_locations(pa)) == 2 and ls.station_for(pb, city["fid"]) is None)
+ok &= check("players still start at their base", ls.spawn_point(m, 1, ls.FEDERAL)[0] == own["respawn"][0])
+ok &= check("your own needs no cracking", crack(A, pa, city) == (0, 1))
+crack(B, pb, city)
+step(ls.CRACK_SECONDS + 0.1)
+ok &= check("the other side first ends your hold", city["nation"] == 1 and len(got(B, 50210)) == 1 and pb.crack
+            and got(A, 50213)[-1] == struct.pack("<II", city["esb"], 1))
+step(ls.CRACK_SECONDS + 0.1)
+ok &= check("and then takes it", city["nation"] == ls.ALLIANCE and pb.crack is None)
+crack(A, pa, city2)
+pa.protected_until = 0.0
+ls.hit_player(server, m, pa, ls.PLAYER_HP, "Target 1")
+step()
+ok &= check("dying stops it", pa.crack is None and not city2["cracker"] and crack(A, pa, city2) == (0, 1))
+crack(B, pb, city2)
+ls.leave_match(pb)
+step(ls.CRACK_SECONDS + 0.1)
+ok &= check("so does leaving", city2["nation"] == 1 and not city2["cracker"])
+ok &= check("the next match starts with the map's own", [s["nation"] for s in ls.map_stations("B01.reb")]
+            == [ls.FEDERAL, ls.ALLIANCE, 1, 1])
 ls.MAP_STATIONS = False
 if saved_stations is None:
     ls.STATIONS.pop("B01", None)

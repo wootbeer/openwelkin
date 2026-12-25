@@ -207,17 +207,25 @@ def build_tree(verts, idx):
     return order, boxes, links
 
 
+# Control computers a camp's or base's platforms belong to, the ones the client lets a player crack (CanBeOccupied)
+CONTROLS = {"Esb_Camp_Energy": 402001, "Esb_Base_CentralController": 401011, "Esb_TecBase_CentralController": 401012,
+            "Esb_Arena_CentralController": 401017}
+
+
 def build_stations(client, name):
     """The map's Respawn Platforms (Esb_Base_RobotPlatform with its Func_RobotPlatform_Receive, joined by the
     function's EsbParent = the establishment's Name), as a list of dicts: id (EsbID), nation (EsbCurNation: 1 none,
     0x10 / 0x20 a side), pos (the establishment), use (the function, where its use area is), respawn (the
-    function's EsbProducePos turned into a world point), radius and height of the use area. The client has these
-    objects only as editor placeholders (Hook*): the server has to create them."""
+    function's EsbProducePos turned into a world point), radius and height of the use area. Where the platform belongs
+    to a camp or base (its EsbParent), also control: the name, pos, crack point and crack radius of the control
+    computer that is cracked to take it. The client has these objects only as editor placeholders (Hook*): the server
+    has to create them."""
     path = os.path.join(client, "Maps", name, name + ".reb")
     if not os.path.isfile(path):
         return []
     objs = read_reb(path)
     esbs = {p.get(" Name"): (m, p) for _, m, p in objs if p.get("FlyweightName") == "Esb_Base_RobotPlatform"}
+    controls = {p.get(" Name"): (m, p) for _, m, p in objs if p.get("FlyweightName") in CONTROLS}
     out = []
     for _, m, p in objs:
         if p.get("FlyweightName") != "Func_RobotPlatform_Receive" or p.get("EsbParent") not in esbs:
@@ -229,6 +237,13 @@ def build_stations(client, name):
                     "pos": [round(v, 2) for v in em[12:15]], "use": [round(v, 2) for v in m[12:15]],
                     "respawn": [round(v, 2) for v in respawn],
                     "radius": float(p.get("EsbEffectRadius", 6.0)), "height": float(p.get("EsbEffectHeight", 4.0))})
+        if ep.get("EsbParent") in controls:
+            cm, cp = controls[ep["EsbParent"]]
+            local = tuple(float(cp.get("EsbCrackRadius" + a, 0.0)) for a in "XYZ")  # an offset, despite its name
+            crack = tuple(local[0] * cm[k] + local[1] * cm[4 + k] + local[2] * cm[8 + k] + cm[12 + k] for k in range(3))
+            out[-1]["control"] = {"name": cp["FlyweightName"], "pos": [round(v, 2) for v in cm[12:15]],
+                                  "crack": [round(v, 2) for v in crack],
+                                  "radius": float(cp.get("EsbCrackRadius", 2.0))}
     return sorted(out, key=lambda st: st["id"])
 
 

@@ -195,10 +195,22 @@ def armor_info(hp=1000, cur=None):
     return struct.pack("<I", len(armor)) + b"".join(struct.pack("<ii5fi", *a) for a in armor)
 
 
-def robot(parts, pos=(0.0, 0.0, 0.0), rot=IDENTITY, char=0, power=None, hp=1000, nation=0):
-    """Robot::WriteSnapshot (0x10250140) = WorldObject | Robot::WriteSystemPartSnapshot (0x1024dc90) | u32 skill fw."""
+SKILL_ACTIVE, SKILL_READY = 2, 3  # Skill +0x10; also 0 charging, 1 asked the server
+
+
+def skill(user=-1, state=SKILL_READY):
+    """Skill::WriteSnapshot (0x102f3730): i32 object using it (-1 none) | u32 n, n x u32 target | u32 state (+0x10) |
+    f32 time in use (+0x3c) | f32 wait (+0x40) | f32 (+0x48) | f32 (+0x4c)."""
+    return struct.pack("<iII4f", user, 0, state, 0.0, 0.0, 0.0, 0.0)
+
+
+def robot(parts, pos=(0.0, 0.0, 0.0), rot=IDENTITY, char=0, power=None, hp=1000, nation=0, crack=None):
+    """Robot::WriteSnapshot (0x10250140) = WorldObject | Robot::WriteSystemPartSnapshot (0x1024dc90) | i32 skill fw
+    (-1 none) [u32 object id | skill snapshot]: the skill B uses (robot +0x788, Robot::DoOccupy 0x1023e660).
+    crack: (flyweight id, object id) of that skill."""
     return (world_object(pos=pos, rot=rot, char=char, b=nation, c=1)  # target type 1 = robot
-            + system_parts(parts, pos=pos, power=power, hp=hp) + struct.pack("<i", -1))
+            + system_parts(parts, pos=pos, power=power, hp=hp)
+            + (struct.pack("<iI", *crack) + skill() if crack else struct.pack("<i", -1)))
 
 
 def system_parts(parts, pos=(0.0, 0.0, 0.0), power=None, hp=1000, speed=8.0, jump=5.0):

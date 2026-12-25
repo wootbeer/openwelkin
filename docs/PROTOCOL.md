@@ -119,6 +119,8 @@
   - [GS\_Character\_Set\_BaseInfo](#m-19-30040) `(19,30040)`
 - [Robots & combat](#robot-msgs)
   - [use a station](#m-9-40301) `(9,40301)`
+  - [use a skill](#m-9-40011) `(9,40011)`
+  - [skill ended](#m-9-40012) `(9,40012)`
   - [ask for respawn points](#m-9-40332) `(9,40332)`
   - [pick a respawn point](#m-9-40331) `(9,40331)`
   - [Respawn in the Robot Roof](#m-9-40310) `(9,40310)`
@@ -130,6 +132,9 @@
   - [GS\_Object\_Detach\_Object](#m-19-50002) `(19,50002)`
   - [GS\_Character\_Delete\_Character](#m-19-30002) `(19,30002)`
   - [GS\_Robot\_Skill](#m-19-50132) `(19,50132)`
+  - [GS\_Object\_Skill (skill in use)](#m-19-50011) `(19,50011)`
+  - [OccupyStart](#m-19-50210) `(19,50210)`
+  - [SyncNation](#m-19-50213) `(19,50213)`
   - [GS\_Robot\_Action (move)](#m-19-50100) `(19,50100)`
   - [GS\_Robot\_Action (jump)](#m-19-50102) `(19,50102)`
   - [GS\_UpdateNationLeader](#m-19-30020) `(19,30020)`
@@ -1544,6 +1549,30 @@ u32 | u32 function id
 
 E at a station whose function is available (the Respawn Platform shows "RespawnPlatform, E Use, B Hack/Input"). The server answers FunctionUse (19,50301) `u32 function id`; the client then calls that function's Active (observer 0x102e3400, only if the robot stands at it). For a Respawn Platform that opens the Robot Roof ("Claim Weapon") in armor mode with the Shortcut tab's presets. Leaving sends (9,40302); FunctionEndUse (19,50302) `u32 function id` calls DeActive. Real client 2026-11-06 with MW\_PLATFORM=1. The Respawn button sends (9,40310).
 
+<a name="m-9-40011"></a>
+#### use a skill `(9,40011)`
+
+*C→S · from the code*
+
+```text
+u32 skill object id | vec3 position | vec3 direction | u32 | f32 charge time
+```
+
+Skill::Leading (Game.dll 0x102f2180). B (HackEsb) uses the skill at the end of the player's robot snapshot, Skill\_Occupy 909101 (Robot::DoOccupy 0x1023e660; only walkers): `i32 flyweight | u32 object id | skill snapshot`. No target is named. (9,40010) is the same without the f32, when charging starts.
+
+Cracking: the control computer of a camp or base (Esb\_Camp\_Energy 402001, the CentralControllers 401011 / 401012 / 401017; flyweight field CanBeOccupied) is the EsbParent of its Respawn Platform in the map file. The server answers with [50011](#m-19-50011) and [50210 or 50211](#m-19-50210), at the end [50213](#m-19-50213) and (19,50324) `str name`, shown as "%s has been cracked." A refusal must be answered with 50012, else the next B only resets the skill.
+
+<a name="m-9-40012"></a>
+#### skill ended `(9,40012)`
+
+*C→S · from the code*
+
+```text
+u32 skill object id | vec3 position | vec3 direction | u32 | u8
+```
+
+The client ended the skill itself (Skill::CanBeBreak: for Skill\_Occupy a jump or a dive).
+
 <a name="m-9-40332"></a>
 #### ask for respawn points `(9,40332)`
 
@@ -1668,6 +1697,41 @@ u32 robot | f32 basic speed | f32 up speed | vec3 velocity
 Without it a robot's speed stays 0 and it can not walk. The Walker body uses 8 and 5.
 
 The velocity goes to robot +0x35c (SetVelocity), and another client's robot walks with it. Real client 2026-11-12 (Frida on `Robot::doMove`): a remote robot takes a new velocity from its steer flags and facing only when it lands (`RobotCallback::OnEnterLand`, every few seconds on flat ground). Until then it keeps the old one, or creeps at 0.2 × speed when the old one is 0. So after a turn it walked the old way for up to 3 s, snapped forward at each move and walked back between them. The emulator sends this message whenever a robot starts, stops or turns: dummies from their patrol, players from their steer flags. The client's rule for players: flag 1 forward, 2 back (× 0.75, so 6), 4 left, 8 right, where right of facing (fx, 0, fz) is (fz, 0, −fx); several flags are added and brought back to one speed. A mouse turn sends no new flags or facing, so when a walking player's position reports bend more than 25° away, the server works out the facing that makes the held flags go that way, relays it in the moves, and sends the new velocity. Tried in game with a scripted player: start, a mouse turn and strafing all stay on the reported path. Running (a body skill) is not covered.
+
+<a name="m-19-50011"></a>
+#### GS\_Object\_Skill (skill in use) `(19,50011)`
+
+*S→C · from the code*
+
+```text
+u32 skill object id | vec3 position | vec3 direction | skill snapshot
+```
+
+Handler 0x1022d250. Snapshot (0x102f3730): `i32 user object (-1 none) | u32 n | n x u32 target | u32 state | f32 time in use | f32 wait | f32 | f32`, state 0 charging, 1 asked the server, 2 in use, 3 ready. A local robot more than 2 units from the position is moved there. (19,50010) charging and (19,50012) ended have the same body.
+
+Only for the player's own robot: the handler uses the skill's user without a check, and other clients' copies have none.
+
+<a name="m-19-50210"></a>
+#### OccupyStart `(19,50210)`
+
+*S→C · from the code*
+
+```text
+f32 whole | f32 done | f32 per second
+```
+
+The bar while cracking (CBuffProgressUI::SetOccupy 0x104c74e0), text "Crack". (19,50211) WritingStart is the same with the "read in" text. (19,50212) OccupyEnd, three f32 that are not used, takes the bar away.
+
+<a name="m-19-50213"></a>
+#### SyncNation `(19,50213)`
+
+*S→C · from the code*
+
+```text
+u32 object id | u32 nation
+```
+
+New owner of an establishment (0x102e37e0 -> SetCurrentNation): 1 none, 0x10 Federal, 0x20 Alliance. A player using one of its functions is sent away from it.
 
 <a name="m-19-50100"></a>
 #### GS\_Robot\_Action (move) `(19,50100)`

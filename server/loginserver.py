@@ -247,6 +247,7 @@ TERRAINS = {}          # (map folder, kind) -> mapdata.Terrain / mapdata.Walls, 
 
 MAP_STATIONS = os.environ.get("MW_MAP_STATIONS") == "1"  # the maps' own Respawn Platforms
 STATION_ID = 4_100_000_000  # map station i: establishment STATION_ID + 2i, its function + 1 (past robot ids)
+CONTROL_ID = 4_150_000_000  # the control computer of map station i
 STATIONS = {}  # map folder -> [station]
 
 
@@ -303,6 +304,13 @@ def parse_stations(raw):
             out.append({"esb": STATION_ID + 2 * i, "fid": STATION_ID + 2 * i + 1, "nation": int(st["nation"]),
                         "pos": pos, "use": use, "respawn": respawn, "radius": radius, "height": height,
                         "reach": radius + 5.0, "name": "Respawn Platform"})
+            control = st.get("control")  # not in files made before 2026-12-25: those platforms can not be taken
+            if control:
+                at, crack = (tuple(float(v) for v in control[k][:3]) for k in ("pos", "crack"))
+                if len(at) + len(crack) != 6 or not all(map(math.isfinite, at + crack)):
+                    return []
+                out[-1]["control"] = {"esb": CONTROL_ID + i, "fw": mapdata.CONTROLS[control["name"]], "pos": at,
+                                      "crack": crack, "reach": min(max(float(control["radius"]), 1.0), 10.0) + 4.0}
     except (ValueError, KeyError, TypeError, IndexError, AttributeError):
         return []
     return out
@@ -5068,7 +5076,8 @@ class Match:
         self.trails = {}  # robot id -> deque of (time, position), the last TRAIL_SECONDS of its moves
         self.terrain = terrain(self.bf["world"])
         self.walls = map_sight(self.bf["world"], "walls")
-        self.stations = map_stations(self.bf["world"]) if MAP_STATIONS else []
+        # copies: who holds a platform changes during the match ("base": whose it is on the map)
+        self.stations = [dict(st, base=st["nation"]) for st in map_stations(self.bf["world"])] if MAP_STATIONS else []
         self.vehicles = {}  # vehicle id -> vehicle (add_test_vehicle)
         if VEHICLE_TEST:
             add_test_vehicle(self)
@@ -5414,7 +5423,7 @@ def show_player(server, viewer, other):
 
 def spawn_point(m, slot, nation=0):
     """Where a player starts: their side's first map platform (MW_MAP_STATIONS), else the battlefield's spawn."""
-    home = next((st["respawn"] for st in m.stations if nation and st["nation"] == nation), None)
+    home = next((st["respawn"] for st in m.stations if nation and st["base"] == nation), None)
     x, y, z = home or m.bf["spawn"]
     # drop in a little above the ground: a robot placed exactly at ground height starts inside the terrain, never
     # touches ground (pose stays "falling") and can't jump or stop cleanly
@@ -5521,6 +5530,113 @@ def show_station(server, peer, st):
     func = (505002, st["fid"], snapshots.func_robot_receive(effect_range=st["radius"], effect_height=st["height"]))
     send_game_event(server, peer, 19, 50001, struct.pack("<III", 0, 403002, st["esb"])
                     + snapshots.establishment([func], pos=st["use"], nation=st["nation"]) + b"\x00")
+    if can_be_taken(st):
+        c = st["control"]
+        send_game_event(server, peer, 19, 50001, struct.pack("<III", 0, c["fw"], c["esb"])
+                        + snapshots.establishment([], pos=c["pos"], nation=st["nation"]) + b"\x00")
+
+
+# Taking a platform of no side, 2026-12-25, offline (Game.dll): stand at the camp's control computer and press B
+# ("HackEsb"). Robot::DoOccupy (0x1023e660) starts the robot's Skill_Occupy, only on a walker, and sends (9,40011).
+# The server answers with the skill in use (19,50011) and the progress bar, and at the end with the new owner
+# (19,50213). Jumping or diving ends the skill on the client (Skill::CanBeBreak), which then sends (9,40012).
+CRACK_SKILL = 909101  # Skill_Occupy
+CRACK_SECONDS = 10.0  # for each step; the original's time is not known
+CRACK_EVERY = 0.5  # seconds between looks whether the player is still at it
+NO_SIDE = 1
+
+
+def can_be_taken(st):
+    """Only the camps in between: a side's own base stays its own, so there is always a place to start."""
+    return "control" in st and st["base"] not in NATIONS
+
+
+def crack_skill(cid, rid):
+    """(flyweight, object id) of the skill for a player's own robot, or None: heavies can not crack."""
+    return (CRACK_SKILL, rid + 11) if ROBOT_BODY.get(player_robot(cid), (1, ""))[0] == 1 else None
+
+
+def crack_event(server, peer, type_, state, pos=None, facing=(0.0, 0.0, 1.0)):
+    """GS_Object_Skill (19,50010 charging / 50011 in use / 50012 ended, 0x1022d250): u32 skill id | vec3 position |
+    vec3 direction | skill snapshot. In use moves a local robot more than 2 units off that position."""
+    send_game_event(server, peer, 19, type_, struct.pack("<I6f", peer.player_rid + 11, *(pos or peer.pos), *facing)
+                    + snapshots.skill(peer.player_rid, state))
+
+
+def start_crack(server, peer, body):
+    """(9,40011): u32 skill id | vec3 position | vec3 direction | u32 | f32. It names no target: the server looks which
+    control computer the player stands at."""
+    if len(body) < 28:
+        return
+    sid, *pos = struct.unpack_from("<I3f", body)
+    with GAME_LOCK:
+        m = getattr(peer, "match", None)
+        if not m or not m.stations or sid != peer.player_rid + 11 or getattr(peer, "crack", None):
+            return
+        side = nation_of(peer.cid)
+        st = next((s for s in m.stations if can_be_taken(s) and at_control(peer, s)), None)
+        near = all(map(math.isfinite, pos)) and math.dist(pos, peer.pos) <= 5.0
+        if (not st or not near or side not in NATIONS or st["nation"] == side or peer.player_dead or m.over
+                or getattr(peer, "vehicle", None) or st.get("cracker") or not crack_skill(peer.cid, peer.player_rid)):
+            return crack_event(server, peer, 50012, snapshots.SKILL_READY)  # else B does nothing the next time
+        peer.crack = st["cracker"] = {"peer": peer, "st": st, "rid": peer.player_rid}
+        crack_event(server, peer, 50011, snapshots.SKILL_ACTIVE, pos)
+        crack_step(server, m, peer.crack)
+
+
+def at_control(peer, st):
+    return math.dist(st["control"]["crack"], peer.pos) <= st["control"]["reach"]
+
+
+def crack_step(server, m, crack):
+    """The bar for the next step: OccupyStart (19,50210, "Crack": the other side's hold goes) or WritingStart (19,50211,
+    the platform becomes ours), both f32 whole | f32 done | f32 per second (CBuffProgressUI::SetOccupy 0x104c74e0)."""
+    crack["ends"] = time.time() + CRACK_SECONDS
+    send_game_event(server, crack["peer"], 19, 50210 if crack["st"]["nation"] in NATIONS else 50211,
+                    struct.pack("<3f", CRACK_SECONDS, 0.0, 1.0))
+    m.later(CRACK_EVERY, crack_check, server, m, crack)
+
+
+def crack_check(server, m, crack):
+    with GAME_LOCK:
+        peer, st = crack["peer"], crack["st"]
+        if getattr(peer, "crack", None) is not crack:
+            return
+        if (peer not in m.peers or m.over or peer.player_dead or getattr(peer, "vehicle", None)
+                or peer.player_rid != crack["rid"] or not at_control(peer, st)):
+            return end_crack(server, peer)
+        if time.time() < crack["ends"]:
+            return m.later(min(CRACK_EVERY, max(0.05, crack["ends"] - time.time())), crack_check, server, m, crack)
+        if st["nation"] in NATIONS:
+            set_owner(m, st, NO_SIDE)
+            return crack_step(server, m, crack)
+        set_owner(m, st, nation_of(peer.cid))
+        name = f"Outpost {m.stations.index(st) + 1}"  # its zone's name (map_zones)
+        m.broadcast(19, 50324, wstr(name))  # EstabOccupy: "%s has been cracked."
+        STORE.add_log(peer.cid, f"Took {name}")
+        log(f"[game] {peer.name} took {name} (match {m.id})")
+        end_crack(server, peer)
+
+
+def set_owner(m, st, nation):
+    """SyncNation (19,50213, 0x102e37e0): u32 object | u32 nation, for the control computer and its platform. A client
+    using the platform is sent away from it (Establishment::SetCurrentNation)."""
+    st["nation"] = nation
+    for esb in (st["control"]["esb"], st["esb"]):
+        m.broadcast(19, 50213, struct.pack("<II", esb, nation))
+
+
+def end_crack(server, peer):
+    """The player stopped, finished, died or left (also (9,40012) from the client): OccupyEnd (19,50212, three f32 that
+    are not used) takes the bar away."""
+    with GAME_LOCK:
+        crack = getattr(peer, "crack", None)
+        if not crack:
+            return
+        peer.crack = crack["st"]["cracker"] = None
+        if getattr(peer, "match", None):
+            send_game_event(server, peer, 19, 50212, struct.pack("<3f", 0.0, 0.0, 0.0))
+            crack_event(server, peer, 50012, snapshots.SKILL_READY)
 
 
 VEHICLE_ID = 4_250_000_000  # vehicle object ids (past the platforms', under 2**32); its seats are its id + 1, + 2 ...
@@ -5988,7 +6104,7 @@ def hold_parked(m):
 
 def stations_for(peer):
     """The stations this player may use: their test platform (MW_PLATFORM) and the map's platforms of their side.
-    Platforms of no side (nation 1, the cities) are shown but not usable."""
+    Platforms of no side (nation 1) are of no use until a side takes them (start_crack)."""
     out = []
     where = getattr(peer, "platform", None)
     if PLATFORM and where:
@@ -6199,6 +6315,7 @@ def leave_match(peer):
     unboard_vehicle(m.server, peer)
     m.peers.remove(peer)
     peer.match = None
+    end_crack(m.server, peer)
     BATTLE_CHOICE.pop(peer.cid, None)
     tell_gate_match(peer, None)
     record_stats(peer)
@@ -6273,6 +6390,7 @@ def hit_player(server, m, victim, damage, killer_name, killer=None, suicide=Fals
     if victim.player_hp > 0:
         return False
     victim.player_dead = True
+    end_crack(server, victim)
     unboard_vehicle(server, victim)
     victim.deaths += 1
     record_stats(victim, deaths=1)
@@ -6868,9 +6986,12 @@ def spawn_robot(server, peer, cid, rid, pos, detachment, name, local):
         send_game_event(server, peer, 19, 30100, struct.pack("<III", cid, rid, 0))
     power = (512001, rid + 10, snapshots.func_power())  # Func_BasicCore_Energy: energy for reloads
     robot = player_robot(cid) if is_player(cid) else DEFAULT_ROBOT
+    stations = local and getattr(getattr(peer, "match", None), "stations", None)
+    crack = crack_skill(cid, rid) if stations and any(map(can_be_taken, stations)) else None
     send_game_event(server, peer, 19, 50001, struct.pack("<III", cid, robot, rid)
                     + snapshots.robot(robot_parts(cid, rid, pos), pos=pos, char=cid, power=power, hp=DUMMY_HP,
-                                      nation=nation_of(cid) if is_player(cid) else DUMMY_NATION) + b"\x00")
+                                      nation=nation_of(cid) if is_player(cid) else DUMMY_NATION, crack=crack)
+                    + b"\x00")
     if local:
         # ...and again afterwards so the character actually attaches to (and the camera follows) the robot
         send_game_event(server, peer, 19, 30100, struct.pack("<III", cid, rid, 0))
@@ -6999,6 +7120,10 @@ def on_game_message(server, peer, raw):
         use_function(server, peer, struct.unpack_from("<I", body, 4)[0])
     elif key == (9, 40302):
         end_use_function(server, peer)
+    elif key == (9, 40011):
+        start_crack(server, peer, body)
+    elif key == (9, 40012):
+        end_crack(server, peer)
     elif key == (9, 40310):
         order_robot(server, peer, body)
     elif key == (9, 40312):

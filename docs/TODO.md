@@ -33,7 +33,7 @@ reply layout, and answer with real data.
       Real client 2026-11-06: E at the side's platform on B01 opens the Robot Roof; the base around it is the
       map's own scenery. In game 2026-11-09: dying, picking it on the death map and pressing the map's Respawn
       button respawns you inside the base at the platform; the client moves the dead robot there at once, so the
-      pick now restarts the speed check. Not tried: what the platforms of no side (nation 1) need (capture?).
+      pick now restarts the speed check. The platforms of no side: see Taking Respawn Platforms.
       In game 2026-11-09: the death dialog's Respawn button (9,40335) lists the side's Revive Locators (their own
       object type, FReviveLocator), not stations. We make none, so it sends an empty list and the player respawns
       after the delay. It is the "Respawn Set" (product 3216, item Logic_ReviveLocater 3216, Engineer robots
@@ -773,12 +773,14 @@ reply layout, and answer with real data.
       detachment, no crash; tester's /L showed "Bravo become squadron commander!" on Bravo and "tester is no longer
       a squadron commander!" on tester. Nameplates do not change (a player's own reads "[Need Team]" above the
       name either way), and the battle chat box's Team tab stays greyed
-- [ ] Teams within a side, respawn point choice. Needs a client session: without knowing what
-      sets the nation, players could not tell the sides apart, so nothing is built yet. Client's Kill arena, read from Game.dll, not
-      tried: arena logic 5 in (19,40050), then init data u8 nation | u8 nation | f32. (19,49000) f32 seconds | u8 | f32
-      = countdown, (19,52001) u8 nation | i32 = score of a side ("Our Force" / "Enemy Force"), (20,20130) u32 n |
-      n x 6 str = score table. The local character's nation (+0x30) picks the sides; 0x10 is one of them. Not read yet:
-      what sets +0x30, and whether a catalog 20 message reaches the client on the game session
+- [x] Teams within a side, respawn point choice: done since (Kill mode, squads, the death map; see their own lines)
+- [ ] Taking Respawn Platforms of no side, 2026-12-25, offline (MW_MAP_STATIONS=1; docs/PROTOCOL.md 9,40011 and 19,50210..50213;
+      tools/test_match.py). Each platform belongs to a camp whose control computer can be cracked with B; setup_data.py
+      now writes it to the .stations files (run it again). 10 s to take one, 20 s from the other side. Sides' own bases
+      can not be taken. No reward yet: the client has "Our force occupied base, reward %d crystal", but two players
+      swapping a camp could farm it. In game: is the computer shown and reachable (it may stand in the map's own copy),
+      does B start the bar, does the bar end, does the platform open for the new side, does a jump stop it.
+      Not shown yet: the flags (Esb_OccupyFlag_Simple)
 - [x] Hit detection is generous (HIT_RADIUS 6 around the robot or the client's ray end point): shots at the ground next to a player count.
       2026-11-04, offline: nothing past where the shot landed (plus HIT_RADIUS) is hit any more, so a shot into a wall or
       the ground in front of a robot misses. A shot at open sky lands at exactly WP1Range and still reaches the whole
