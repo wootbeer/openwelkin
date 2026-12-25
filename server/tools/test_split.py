@@ -24,8 +24,8 @@ OFFSET = int(os.environ.get("MW_TEST_PORT_OFFSET", "0") or 0) or 200  # another 
 os.environ["MW_PORT_OFFSET"] = str(OFFSET)
 sys.path[:0] = [SERVER, TOOLS]
 root = tempfile.mkdtemp(prefix="mw-split-")
-os.environ["MW_STATE_DIR"] = os.path.join(root, "tool")
-os.makedirs(os.environ["MW_STATE_DIR"])
+import tmpdir  # noqa: E402
+tmpdir.isolate(state=os.path.join(root, "tool"))
 import cluster  # noqa: E402
 import db  # noqa: E402
 import fdp  # noqa: E402
@@ -139,9 +139,15 @@ class Player:
         self.gate.close()
 
 
+def characters_db(server):
+    """This server's character database, opened from outside."""
+    return db.connect(tmpdir.MARIADB["CHARACTERS"] or os.path.join(root, server, "characters.db"), db.CHARACTERS,
+                      db.MARIADB_CHARACTERS)
+
+
 def stored():
     try:
-        con = db.connect(os.path.join(root, "gate", "characters.db"), db.CHARACTERS)
+        con = characters_db("gate")
         try:
             return db.load_characters(con)["accounts"]
         finally:
@@ -281,11 +287,18 @@ async def scenario():
           and replies[4] == "gift card 1 no longer works", str(replies))
     gina.close()
     reply = await asyncio.to_thread(admin, "backup")
-    check("backup copies both databases", "accounts.db ->" in reply and "characters.db ->" in reply, reply)
-    copies = [line.split(" -> ")[1] for line in reply.splitlines()]
-    check("the copies are on their servers' disks", all(os.path.getsize(c) > 0 for c in copies), reply)
-    check("the character copy has the characters", sqlite3.connect(copies[1]).execute(
-        "SELECT COUNT(*) FROM characters").fetchone()[0] > 0, reply)
+    both = reply.splitlines()
+    check("backup answers for both databases", len(both) == 2, reply)
+    for kind, line in zip(("ACCOUNTS", "CHARACTERS"), both):
+        if tmpdir.MARIADB[kind]:
+            check(f"backup says {kind.lower()} are in MariaDB", "it is in MariaDB" in line, reply)
+            continue
+        name, copy = line.split(" -> ")
+        check(f"backup copies {kind.lower()} to that server's disk", name.endswith(f"{kind.lower()}.db")
+              and os.path.getsize(copy) > 0, reply)
+        if kind == "CHARACTERS":
+            check("the character copy has the characters", sqlite3.connect(copy).execute(
+                "SELECT COUNT(*) FROM characters").fetchone()[0] > 0, reply)
     reply = await asyncio.to_thread(admin, "kick carol")
     check("kick reaches the gate", reply.strip() == "kicked carol", reply)
     ok = await asyncio.to_thread(wait_for, lambda: "carol" not in admin("matches"), 4)

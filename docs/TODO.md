@@ -938,8 +938,11 @@ reply layout, and answer with real data.
       closed order or a card gave. Now the gate asks the database how it ended (Store.settle / find_out), before
       every save and trade until it answers; meanwhile the player holds the lesser of the two. The link loss is
       simulated in tools/test_login.py, in all four ways for each of the three. Also fixed: a backup
-      that failed answered with a Python error instead of the reason (always on MariaDB). test_split, test_failover,
-      test_divisions and test_webadmin were not run on MariaDB
+      that failed answered with a Python error instead of the reason (always on MariaDB)
+- [x] Every test_*.py runs on MariaDB, 2026-12-24 (MW_TEST_ACCOUNTS_DB / MW_TEST_CHARACTERS_DB, tools/tmpdir.py), and all
+      pass on MariaDB 11.8, split servers and failover included. Fixed on the way: with MW_ACCOUNTS_DB,
+      MW_CHARACTERS_DB or MW_STATE_DIR set for a live server, the tests, fuzzers and load test wrote their fake
+      players into it. They now replace all three first (tools/test_db.py checks it)
 - [x] The database away for a while (MariaDB restarts, a full disk), 2026-12-24: a request that needs it answers
       "Request Timeout" instead of dropping the player; buying, activating, friends, talents, fees and new characters
       stay in memory until the save thread gets them in; so do division changes (they were lost at the next restart);

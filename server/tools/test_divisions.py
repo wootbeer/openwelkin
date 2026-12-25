@@ -6,7 +6,6 @@ names, only the leader may manage, only the right side may join, and divisions a
 import asyncio
 import os
 import shutil
-import sqlite3
 import struct
 import subprocess
 import sys
@@ -200,8 +199,9 @@ async def scenario():
                                                   ben.request(15, 15003, U32.pack(ben_id) + ls.wstr("Faster") + ls.wstr("FS")))]
           .count(ls.ERR_UNKNOWN) == 1)
     await asyncio.sleep(ls.CHAT_EVERY)
-    with sqlite3.connect(os.path.join(ts.root, "login", "characters.db")) as con:
-        names = {n for (n,) in con.execute("SELECT name FROM divisions")}
+    con = ts.characters_db("login")
+    names = {n for (n,) in con.execute("SELECT name FROM divisions").fetchall()}
+    con.close()
     check("only good names were saved", names <= {"Red Wolves", "Too Fast", "Faster"} and "Red Wolves" in names, names)
     await act(ben, 15005, U32.pack(ben_id) + U32.pack(await division_of(ben, ben_id)))  # undo the fast one
 

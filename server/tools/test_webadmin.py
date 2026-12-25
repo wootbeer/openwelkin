@@ -94,7 +94,7 @@ def scenario():
     check("removing an IP ban works", "203.0.113.0" not in web.admin.send("bans"))
 
     act("backup")
-    check("backup works", "characters.db -&gt;" in page())
+    check("backup works", ("it is in MariaDB" if ts.tmpdir.MARIADB["CHARACTERS"] else "characters.db -&gt;") in page())
 
     # --- nothing extra can reach the admin port ---
     act("ban", account="alice\nrole alice admin")

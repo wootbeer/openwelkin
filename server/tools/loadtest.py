@@ -27,7 +27,7 @@ SERVER_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SERVER_DIR)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the tools folder out
 import tmpdir  # noqa: E402  (removes the temporary folders at exit)
-os.environ.setdefault("MW_STATE_DIR", tmpdir.make("mw-loadtest-"))  # importing loginserver opens files
+tmpdir.isolate("mw-loadtest-", databases=False)  # importing loginserver opens files
 import fdp  # noqa: E402
 import loginserver as ls  # noqa: E402
 

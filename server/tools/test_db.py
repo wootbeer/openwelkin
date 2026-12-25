@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -20,23 +21,11 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(TOOLS))
 sys.path.insert(0, TOOLS)  # to_mariadb
 root = tempfile.mkdtemp(prefix="mw-db-")
-os.environ["MW_STATE_DIR"] = root
+import tmpdir  # noqa: E402
+tmpdir.isolate(state=root)
 import db  # noqa: E402
 
-MARIADB = {k: os.environ.get(f"MW_TEST_{k}_DB", "") for k in ("ACCOUNTS", "CHARACTERS")}
-TABLES = {"ACCOUNTS": ("bans", "accounts"),
-          "CHARACTERS": ("market_trades", "market_orders", "gift_card_uses", "gift_cards", "questions", "division_members", "divisions", "reports", "event_log", "texts", "contacts", "talents",
-                         "items", "stats", "characters")}
-for kind, url in MARIADB.items():
-    os.environ.pop(f"MW_{kind}_DB", None)  # never the real ones
-    if url:
-        if "test" not in url.rsplit("/", 1)[-1]:
-            sys.exit(f"MW_TEST_{kind}_DB: the database name must contain 'test' (its tables are dropped)")
-        con = db.MariaDB(url)
-        for table in TABLES[kind]:
-            con.execute("DROP TABLE IF EXISTS " + table)
-        con.close()
-        os.environ[f"MW_{kind}_DB"] = url
+MARIADB = tmpdir.MARIADB
 print("storage:", ", ".join(f"{k.lower()} in MariaDB" if u else f"{k.lower()} in SQLite" for k, u in MARIADB.items()))
 import loginserver as ls  # noqa: E402
 
@@ -424,11 +413,8 @@ def moving():
         check("moving refuses a database that has rows", "already has rows" in str(e), str(e))
     for con in (ls.STORE.con, ls.STORE.reader, ls.ACCOUNTS.con, ls.BANS.con):
         con.close()
-    for kind, url in MARIADB.items():
-        con = db.MariaDB(url)
-        for table in TABLES[kind]:
-            con.execute("DROP TABLE IF EXISTS " + table)
-        con.close()
+    for url in MARIADB.values():
+        tmpdir.empty(url)
     to_mariadb.copy(os.path.join(folder, "characters.db"), MARIADB["CHARACTERS"], out=lambda line: None)
     to_mariadb.copy(os.path.join(folder, "accounts.db"), MARIADB["ACCOUNTS"], out=lambda line: None)
     lite = sqlite3.connect(os.path.join(folder, "characters.db"))
@@ -444,8 +430,31 @@ def moving():
     ls.ACCOUNTS, ls.BANS = ls.Accounts(), ls.Bans()
 
 
+def live_data():
+    """The test tools never use the databases or the folder of the server on this machine."""
+    live = os.path.join(root, "live")
+    os.makedirs(live)
+    base = {k: v for k, v in os.environ.items() if not k.startswith(("MW_TEST_", "MW_ACCOUNTS", "MW_CHARACTERS"))}
+    base |= {"MW_STATE_DIR": live, "MW_ACCOUNTS_DB": "mariadb://u@127.0.0.1:1/live",
+             "MW_CHARACTERS_DB": "mariadb://u@127.0.0.1:1/live"}
+
+    def run(tool, **env):
+        code = f"import sys; sys.path[:0] = {[os.path.dirname(TOOLS), TOOLS]!r}; import {tool}, loginserver as ls; " \
+               "print(ls.STATE_DIR, ls.Store.path, ls.Accounts.path)"
+        return subprocess.run([sys.executable, "-c", code], env=base | env, text=True, capture_output=True, timeout=60)
+
+    for tool in ("test_split", "loadtest"):
+        r = run(tool)
+        check(f"{tool} leaves a live server's data alone", r.returncode == 0 and "live" not in r.stdout
+              and not os.listdir(live), r.stdout + r.stderr[-500:])
+    for url in ("mariadb://u@127.0.0.1:1/live", "mariadb://test@127.0.0.1:1/live?test"):
+        r = run("test_split", MW_TEST_ACCOUNTS_DB=url)
+        check("a database not named test is refused", r.returncode != 0 and "must contain 'test'" in r.stderr, r.stderr[-500:])
+
+
 def main():
     try:
+        live_data()
         characters()
         hostile()
         if MARIADB["CHARACTERS"]:

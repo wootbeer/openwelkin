@@ -299,9 +299,10 @@ python server/tools/test_failover.py
 python server/tools/test_webadmin.py
 ```
 
-`test_db.py` runs on SQLite. To run its checks on MariaDB too, give it two empty test databases (their tables are
-dropped first, so the names must contain "test"): `MW_TEST_ACCOUNTS_DB`, `MW_TEST_CHARACTERS_DB` and
-`MW_DB_PASSWORD`, as in the MariaDB section above.
+The tests run on SQLite in a temporary folder and never use your own server's folder or databases. To run any
+`test_*.py` on MariaDB, give it two test databases (every table in them is dropped first, so the names must contain
+"test"): `MW_TEST_ACCOUNTS_DB`, `MW_TEST_CHARACTERS_DB` and `MW_DB_PASSWORD`, as in the MariaDB section above. Tests
+that run at the same time each need their own two.
 
 ## Rounds and chat
 

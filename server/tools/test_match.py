@@ -16,7 +16,7 @@ import types
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the tools folder out
 import tmpdir  # noqa: E402  (removes the temporary folders at exit)
-os.environ.setdefault("MW_STATE_DIR", tmpdir.make("mw-test-"))  # never the real save files
+tmpdir.isolate()  # never the real save files or databases
 import fdp  # noqa: E402
 import loginserver as ls  # noqa: E402
 
