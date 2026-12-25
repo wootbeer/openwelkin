@@ -503,6 +503,18 @@ RANK_THRESHOLDS = [int(50 * n ** 1.8) for n in range(71)]
 # enemy a member of the squad destroys. Grade n needs COMMAND_GRADES[n - 1] credits; grade 1 needs none.
 COMMAND_GRADES = [0, 10, 30, 60, 100, 150, 250, 400, 600, 1000]
 TUTORIAL_EVENT = 10100  # the help event the client adds when it plays the tutorial video (GetCharacterHelpLog)
+# The client's own tips for new players (Language/HelpENG.xml): a small window the first time something happens, like
+# a first death or opening the shop. Off until they were seen in the real game.
+HELP_TIPS = os.environ.get("MW_HELP_TIPS") == "1"
+MAX_HELP_EVENTS = 64  # HelpENG.xml has about 20
+
+
+def help_events(log_):
+    """The event ids in a help log a client sent ("10100|10101|"), or None if it is anything else. A log starting with
+    | or holding || hangs the client that gets it back, so nothing but ids is ever kept."""
+    if not re.fullmatch(r"(?:10[0-9]{3}\|){0,%d}" % MAX_HELP_EVENTS, log_):
+        return None
+    return list(dict.fromkeys(log_.split("|")[:-1]))
 
 
 def help_log_for(cid):
@@ -1129,6 +1141,25 @@ class Store:
                 texts["help"] = log_ = log_ + f"{seen}|"
                 self.mark_dirty(cid)
             return log_
+
+    def save_help_log(self, cid, events):
+        """Add events (id strings) to the help log; none empties it. Added, not replaced: the client's own copy can
+        miss one, as it asks for the log again after each save and an older answer may come after a new event."""
+        with self.lock:
+            c = self.by_id(cid)
+            if not c:
+                return False
+            texts = c.setdefault("texts", {})
+            old = texts.get("help", "")
+            new = list(dict.fromkeys(old.split("|")[:-1] + events))[:MAX_HELP_EVENTS] if events else []
+            new = "".join(e + "|" for e in new)
+            if new != old:
+                if new:
+                    texts["help"] = new
+                else:
+                    texts.pop("help")
+                self.mark_dirty(cid)
+            return True
 
     def contacts(self, cid, kind):
         """Character ids on a friend ("friends") or block ("blocked") list."""
@@ -2456,17 +2487,31 @@ class Session:
 
     def on_help_log(self, msg):
         # GetCharacterHelpLog (14,14059), request u32 character id. Reply read by GetCharacterHelpLogObserver
-        # (Game.dll 0x106a3af0): str help events seen ("10100|10101|") -> CHelpSystemManager | u8 (+0xa4, use not
-        # known). At rank level 1 the client adds event 10100 if the log lacks it and then plays the tutorial video.
-        # The client never sends the log back (nothing in Game.dll sends (14,14060)), so the server marks 10100 as
-        # seen when it answers a character at rank level 1 (the rank CharacterOnline sends, which the client checks
+        # (Game.dll 0x106a3af0): str help events seen ("10100|10101|") -> CHelpSystemManager | u8 tips on (+0xa4).
+        # With 1, AddFirstEventContent (0x106a3620) shows the tip of an event the first time it happens and sends the
+        # log back with (14,14060); with 0 it does nothing.
+        # At rank level 1 the client adds event 10100 if the log lacks it and then plays the tutorial video. Without
+        # tips it does not send that back, so the server marks 10100 as seen when it answers a character at rank level 1 (the rank CharacterOnline sends, which the client checks
         # at character +0x44): the video plays once there, not at every login. Real client 2026-11-20: at hall login
         # Game +0x2c8 is 0x2776 when this answer arrives, and the client then skips the video branch altogether, so
         # it plays no video from here either way; the log is kept right in case another state reaches it.
         cid = struct.unpack_from("<I", msg.body)[0] if len(msg.body) >= 4 else 0
         if not self.own_character(cid):
             return self.reply(msg, wstr("") + struct.pack("<B", 0))
-        self.reply(msg, wstr(help_log_for(cid)) + struct.pack("<B", 0))
+        self.reply(msg, wstr(help_log_for(cid)) + struct.pack("<B", HELP_TIPS))
+
+    def on_save_help_log(self, msg):
+        # UpdateCharacterHelpLog (14,14060), request u32 character id | str the whole log, after each new tip. Empty (the
+        # help window's Test button, CHelpSystemUI::ClickTest) = start over. The ack has no body; on result 0 the
+        # client asks for the log again (0x106a2ea0), anything else shows that error's text.
+        try:
+            cid = struct.unpack_from("<I", msg.body)[0]
+            events = help_events(read_wstr(msg.body, 4)[0])
+        except (struct.error, ValueError):
+            events = None
+        if events is None or not self.own_character(cid):
+            return self.reply(msg, result=ERR_PROTOCOL)
+        self.reply(msg, result=0 if STORE.save_help_log(cid, events) else ERR_UNKNOWN)
 
     def on_command_grades(self, msg):
         # CGS_CGSManager_CommandGradeTable (14,14054), asked once at hall login. Reply: u32 n | n x (u8 grade |
@@ -4066,7 +4111,8 @@ HANDLERS = {
     (14, 14010): Session.on_exploit,             # CG_Character_Get_Exploit (rank / experience)
     (14, 14040): Session.on_rank_table,          # CGS_GetAllMilitaryRank
     (14, 14054): Session.on_command_grades,      # CGS_CGSManager_CommandGradeTable (Comm. Lvl)
-    (14, 14059): Session.on_help_log,            # GetCharacterHelpLog (tutorial video once)
+    (14, 14059): Session.on_help_log,            # GetCharacterHelpLog (tutorial video once, new player tips)
+    (14, 14060): Session.on_save_help_log,       # UpdateCharacterHelpLog
     (24, 24019): Session.on_money,               # GS_UpdateCharacterMoney
     (24, 24008): Session.on_goods_flyweights,    # GS_RequestAllGoodsFlyweight
     (14, 14042): Session.on_talents,             # CGS_UpdateTalentInfo (Robot tab)

@@ -413,10 +413,31 @@ async def scenario():
     check("held tasks: an explicit empty list", r.result == 0 and r.body == bytes(4), repr(r.body[:8]))
     await amy.request(14, 14059, struct.pack("<I", amy_id))
     r = await amy.request(14, 14059, struct.pack("<I", amy_id))
-    check("help log: a new character's stays empty (the video waits for rank level 1)",
-          r.body == ls.wstr("") + struct.pack("<B", 0), repr(r.body))
+    check("help log: a new character's stays empty (the video waits for rank level 1), MW_HELP_TIPS sends tips on",
+          r.body == ls.wstr("") + struct.pack("<B", 1), repr(r.body))
     r = await amy.request(14, 14059, struct.pack("<I", amy_id + 1))
     check("nobody reads another account's help log", ls.read_wstr(r.body, 0)[0] == "")
+
+    async def save_log(text, who=amy_id):
+        return (await amy.request(14, 14060, struct.pack("<I", who) + ls.wstr(text))).result
+
+    async def read_log():
+        b = (await amy.request(14, 14059, struct.pack("<I", amy_id))).body
+        text, end = ls.read_wstr(b, 0)
+        return text, b[end]
+    check("help log: the tips a player saw are kept", await save_log("10102|10301|") == 0
+          and await read_log() == ("10102|10301|", 1))
+    check("help log: a save adds, one that misses an event does not lose it", await save_log("10102|10110|10110|") == 0
+          and (await read_log())[0] == "10102|10301|10110|")
+    bad = ["|", "||", "|10100|", "10100", "10100||", "10100|x|", "1010\u0661|", "10100|\n", "99999|", "10100|" * 65, "x" * 5000]
+    check("help log: anything but event ids is refused", not [t for t in bad if await save_log(t) == 0]
+          and (await read_log())[0] == "10102|10301|10110|")
+    check("help log: nobody writes another account's", await save_log("10105|", amy_id + 1) != 0)
+    r = await amy.request(14, 14060, b"\x01")
+    check("help log: a cut request is refused", r.result != 0)
+    await save_log("".join(f"{10900 + i}|" for i in range(64)))
+    check("help log: never more than the limit", (await read_log())[0].count("|") == ls.MAX_HELP_EVENTS)
+    check("help log: an empty one starts over", await save_log("") == 0 and await read_log() == ("", 1))
     r = await amy.request(14, 14054)
     n = struct.unpack_from("<I", r.body)[0]
     rows = [struct.unpack_from("<BI", r.body, 4 + 5 * i) for i in range(n)]
@@ -740,7 +761,7 @@ async def commanders(amy, cara):
 
 
 def main():
-    env = dict(os.environ, MW_STATE_DIR=os.path.join(ts.root, "login"), MW_MATCH_PLAYERS="2")
+    env = dict(os.environ, MW_STATE_DIR=os.path.join(ts.root, "login"), MW_MATCH_PLAYERS="2", MW_HELP_TIPS="1")
     os.makedirs(env["MW_STATE_DIR"], exist_ok=True)
     proc = subprocess.Popen([sys.executable, "-u", os.path.join(ts.SERVER, "loginserver.py")], env=env, text=True,
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

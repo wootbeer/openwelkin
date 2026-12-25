@@ -76,6 +76,7 @@
   - [CGS\_CharacterQuickSuite](#m-14-14004) `(14,14004)`
   - [CGS\_SaveCharacterQuickSuite](#m-14-14005) `(14,14005)`
   - [GetCharacterHelpLog](#m-14-14059) `(14,14059)`
+  - [UpdateCharacterHelpLog](#m-14-14060) `(14,14060)`
   - [AddTeam (make a division)](#m-15-15003) `(15,15003)`
   - [UpdateTeamInfo](#m-15-15023) `(15,15023)`
   - [GetTitleByOrganiseType (division titles)](#m-13-13018) `(13,13018)`
@@ -1051,10 +1052,25 @@ Sent from Game.dll 0x106afdb0, text as in 14004. The ack has no body; any other 
 *S→C reply · partial*
 
 ```text
-str log | u8 flag
+str log | u8 tips on
 ```
 
-Help events already seen, each id followed by `|`: `10100|10101|`. A log starting with `|` or holding `||` hangs the client. With 10100 missing and rank level (+0x44) 1, the client adds 10100 itself and opens the tutorial video (GetCharacterHelpLogObserver, Game.dll 0x106a3af0). Nothing in Game.dll sends the save request (14,14060), so the client would play it at every login. The emulator keeps the log per character and adds 10100 when it answers a character at rank level 1, so the video plays once. Real client 2026-11-20 (Frida): the branch first checks Game +0x2c8, which is 0x2776 at hall login, and then skips the video, so no video plays from here at login with or without 10100 (the Video Tutorial button still opens it). The u8 goes to CHelpSystemManager +0xa4, use not known; the emulator sends 0.
+Help events already seen, each id followed by `|`: `10100|10101|`. A log starting with `|` or holding `||` hangs the client.
+
+With the last byte 1 (CHelpSystemManager +0xa4) the client shows its own tips for new players: the first time an event happens AddFirstEventContent (Game.dll 0x106a3620) opens a small window (dialog 135, PgDn closes it) with the text from Language/HelpENG.xml, and sends the log back with (14,14060). With 0 it does neither. Events found in the code: 10102 robots, 10301 shop and 10302 warehouse opened in the hall; 10103 Robot Roof, 10105 battle map (respawn point), 10106 team tab, 10107 locked on, 10108 mis-fire, 10109 gun forbidden, 10110 first death, 10112 protection shield. The emulator sends 1 with `MW_HELP_TIPS=1`, else 0. Not tried in game.
+
+With 10100 missing and rank level (+0x44) 1, the client adds 10100 itself and opens the tutorial video (GetCharacterHelpLogObserver, Game.dll 0x106a3af0). The emulator adds 10100 when it answers a character at rank level 1, so the video plays once with tips off too. Real client 2026-11-20 (Frida): the branch first checks Game +0x2c8, which is 0x2776 (10102, the client type) at hall login, and then skips the video, so no video plays from here at login with or without 10100 (the Video Tutorial button still opens it).
+
+<a name="m-14-14060"></a>
+#### UpdateCharacterHelpLog `(14,14060)`
+
+*S→C reply · from the code*
+
+```text
+(empty)
+```
+
+Request: `u32 character id | str log`, the whole log after each new tip, or an empty one from the help window's Test button (hidden in the English client) to start over. On result 0 the client asks for the log again ([14059](#m-14-14059)), any other result shows that error text. The emulator takes nothing but event ids, at most 64, and adds them to what it has: an older answer that arrives after a new event would else make the client drop one.
 
 <a name="m-15-15003"></a>
 #### AddTeam (make a division) `(15,15003)`

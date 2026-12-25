@@ -89,11 +89,16 @@ reply layout, and answer with real data.
       the same side) now gives the killer nothing at all (no kill, honor, crystal or round progress), only an
       event log line; shots already do no damage to your own side, so this is a second guard
 - [x] (14,14057) CGS_GetCharacterTodayMilitary
-- [x] (14,14059) GetCharacterHelpLog: help events seen, "10100|10101|". Nothing in Game.dll sends the save
-      (14,14060). 2026-11-20, offline (observer 0x106a3af0): at rank level 1 a log without 10100 makes the client
+- [x] (14,14059) GetCharacterHelpLog: help events seen, "10100|10101|". 2026-11-20, offline (observer 0x106a3af0): at
+      rank level 1 a log without 10100 makes the client
       add it and play the tutorial video, so it would play at every login. The emulator saves 10100 (texts "help")
       when it answers a character at rank level 1: the video plays once. Real client 2026-11-20: Game +0x2c8 is
       0x2776 at hall login and the client skips the video branch, so no video plays at login either way
+- [ ] New player tips, 2026-12-25, offline: the reply's last byte turns on the client's own tips, a small window the
+      first time something happens (first death, opening the shop, ...; texts in Language/HelpENG.xml, ids in
+      docs/PROTOCOL.md), and (14,14060) saves which were seen. The older note that nothing sends 14060 was wrong: with
+      the byte 0 the client never gets that far. Built (MW_HELP_TIPS=1, off by default; tools/test_chat.py). In
+      game: do the tips show, do they get in the way in battle, does each come once. If fine, turn it on by default
 
 ## Medals / badges
 - [x] (14,14007) CGS_UpdateMyMedal
@@ -264,14 +269,21 @@ reply layout, and answer with real data.
       its order change in one transaction. tools/test_login.py makes 1500 random orders and counts that no credit or
       Crystal is made or lost. Not tried in game. 2026-12-24, offline: it is the "Credit Trade" button of
       the Shopping Mall, visible in ENGDlgDatabase.xml; the curve's 2nd number is the amount, the 4th the price, as sent
-- [ ] Requests Game.dll can send that have no handler (`senders.py <Game.dll> missing`), 80. They get the generic zeroed
+- [ ] Requests Game.dll can send that have no handler (`senders.py <Game.dll> missing`), 79. They get the generic zeroed
       reply. Not known which ones the client's windows really send. By catalog:
-      10: 10002; 11: 11100; 13: 13005 13010 13032 13039 13045 13047 13052; 14: 14034 14035 14036 14060 14061;
+      10: 10002; 11: 11100; 13: 13005 13010 13032 13039 13045 13047 13052; 14: 14034 14035 14036 14061;
       15: 15020 15022 15058 15061 15070 15074 15087 15088 15089 15091; 17: 17002 17006 17012 17068 17069 17075
       17078 17079 17081 17084 17086 17089 17092 17098 17099; 18: 18003 18004 18024 18025 18027; 20:
       20101 20102 20103 20104 20110 20111 20117; 21: 21048 21057 21058 21059 21060 21069 21073; 24:
       24001 24005 24040 24042 24043 24044 24045; 32: 32001 32002 32003 32004 32005 32006 32007 32016 32017
       32018 32019 32020 32023 32034 32035
+      2026-12-25, offline: only these came in from the real client in all its sessions so far (server logs): 13039 13047
+      14034 15022 15074 17079 17099 21048 21069 24040 24042. Many of the rest belong to windows this client never
+      makes (no caller of their constructor): the old hall map, division info (dialog 0x22), structure and battlefield
+      windows. The Training Center (18025, dialog 0x5e) is never shown. 13039, asked after making a division, is
+      your own titles (u32 n | n x (u32 | u16 title | u8 kind | u8), character +0xc4, also at the end of CharacterOnline);
+      in this client only the nameplate icon of title 1 (a corps rank) uses them, so the empty list is fine. Not gone
+      through: tasks (catalog 20) and rooms (catalog 32)
 - [x] (24,24006) GS_UpdateItemInUse
 - [x] (24,24008) GS_RequestAllGoodsFlyweight
 - [x] (24,24010) GS_UpdateGoodsInSell

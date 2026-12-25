@@ -216,7 +216,8 @@ def accounts():
 
 
 def help_log():
-    """The tutorial video plays once: at rank level 1, then the help log has its event."""
+    """The tutorial video plays once: at rank level 1, then the help log has its event. New player tips are off."""
+    check("new player tips are off unless MW_HELP_TIPS=1", ls.HELP_TIPS == (os.environ.get("MW_HELP_TIPS") == "1"))
     cid = ls.STORE.create("hana", "Hotel", gender=0, model=0, state=1, raw="")
     check("help log: empty, and not marked below rank level 1", ls.help_log_for(cid) == "" and ls.help_log_for(cid) == "")
     ls.STORE.add_stats(cid, honor=ls.RANK_THRESHOLDS[1])
