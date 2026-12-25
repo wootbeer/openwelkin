@@ -79,10 +79,11 @@ ok &= check("a name with a staff word inside another word is fine", create("Mode
 giver = ls.STORE.id_of_name("Modesty")
 receiver = ls.STORE.create("receiver", "Lucky", gender=0, model=1, state=1, raw="")
 CHEAP = min(range(1, len(ls.SHOP) + 1), key=lambda g: max(ls.SHOP[g - 1][1:3]))
+PRESENT = next(g for g, goods in enumerate(ls.SHOP, 1) if goods[1] < 0)  # sold for Credit: the only goods to give
 
 
-def buy(name, cid=giver, cut=0):
-    body = struct.pack("<I", cid) + ls.wstr(name) + struct.pack("<BI", 1, CHEAP)
+def buy(name, cid=giver, cut=0, goods=PRESENT):
+    body = struct.pack("<I", cid) + ls.wstr(name) + struct.pack("<BI", 1 if goods == CHEAP else 2, goods)
     s.handle(ls.Message(24, 24021, token=1, flags=ls.MSG_REQUEST, body=body[:len(body) - cut]))
     return s.sent[-1].result
 
@@ -91,12 +92,14 @@ def shop_state():
     return [(len(ls.STORE.items(c)), dict(ls.STORE.stats(c))) for c in (giver, receiver)]
 
 
-ok &= check("bought for yourself", (buy(""), len(ls.STORE.items(giver))), (0, 1))
+ok &= check("bought for yourself", (buy("", goods=CHEAP), len(ls.STORE.items(giver))), (0, 1))
 ls.STORE.by_id(giver)["stats"]["honor"] = 0
 before = shop_state()
 ok &= check("gift: not from a character with no rank", buy("Lucky"), 24012)
 ls.STORE.by_id(giver)["stats"]["honor"] = 1_000_000
 before[0][1]["honor"] = 1_000_000
+ls.STORE.by_id(giver)["stats"]["points"] = before[0][1]["points"] = 10_000
+ok &= check("gift: nothing sold for Crystal", buy("Lucky", goods=CHEAP), 24006)
 ok &= check("gift: nobody by that name", [buy(n) for n in ("Nobody", "x' OR 1=1 --", "a" * 100, "\n")], [24501] * 4)
 ls.STORE.set_contact(receiver, "blocked", giver, True)
 ok &= check("gift: not to someone who blocked you", buy("Lucky"), 24006)
@@ -109,8 +112,7 @@ ok &= check("gift: a request cut short", [buy("Lucky", cut=n) for n in (2, 5, 9)
 ok &= check("gift: nothing moved and nothing was paid", shop_state(), before)
 ok &= check("gift: given, whatever the case of the name", buy("LUCKY"), 0)
 after = shop_state()
-_, crystal, credit, _ = ls.SHOP[CHEAP - 1]
-field, price = ("money", crystal) if crystal >= 0 else ("points", credit)
+field, price = "points", ls.SHOP[PRESENT - 1][2]
 ok &= check("gift: the other one has it", (after[0][0], after[1][0]), (before[0][0], before[1][0] + 1))
 ok &= check("gift: only the giver paid", (before[0][1][field] - after[0][1][field], after[1][1]), (price, before[1][1]))
 ok &= check("gift: both event logs have it", (ls.STORE.by_id(giver)["log"][-1][2].startswith("Gave Lucky "),

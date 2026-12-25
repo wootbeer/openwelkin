@@ -240,7 +240,11 @@ reply layout, and answer with real data.
       giver pays and the item lands in the other's warehouse; both event logs say so and the receiver gets a line
       from Server when online. The giver needs a rank (new characters start with Crystal, throwaway ones would feed a
       main one), not to be blocked by the receiver, and the receiver at most 200 items (gift_error;
-      tools/test_login.py). Not tried in game: how to switch the window to gift mode (CBuyGoodsUI +0xf40, not 1)
+      tools/test_login.py). Not tried in game.
+      2026-12-24, offline: gifts are for the shop's Credit goods only: those have a gift icon left of the buy icon
+      (CGoodsListControl event 0x2711 -> CBuyGoodsUI::SetType 2; hidden when there is a Crystal price). The server now
+      refuses to give Crystal goods (24006). The receiver's name must have 6 to 20 characters in this client, so
+      someone called "Bravo" can not be given anything
 - [x] Every hall request the server handles compared with what Game.dll sends, 2026-12-23, offline: tools/senders.py
       lists the fields of a request in order. Three were wrong: gifts (24,24021), local chat (21,21052: it starts with
       a list of nearby robots' owners, read as text before, so every line was dropped) and a message to the staff (21,21003,
@@ -253,13 +257,13 @@ reply layout, and answer with real data.
       same list (tools/test_login.py, test_chat.py, test_split.py). Not tried in game
 - [x] Gift cards, 2026-12-23, offline: (24,24023), from the shop, warehouse and lobby. Codes are made with `card`, 80
       random bits, only the hash is kept (tables gift_cards, gift_card_uses), once per account, one try every 2 s; the
-      use is saved before anything is given (tools/test_login.py). Not tried in game; how long a code the input box
-      takes is not known (ours have 16 letters)
+      use is saved before anything is given (tools/test_login.py). Not tried in game. The input box
+      takes 30 characters (ours have 16 letters)
 - [x] Currency exchange between players, 2026-12-23, offline: the Market window, all of catalog 36 (docs/PROTOCOL.md).
       Tables market_orders and market_trades. One order a side; trades at the price of the older order; a balance and
       its order change in one transaction. tools/test_login.py makes 1500 random orders and counts that no credit or
-      Crystal is made or lost. Not tried in game: whether the lobby still opens the window, and which of the curve's
-      numbers is the price
+      Crystal is made or lost. Not tried in game. 2026-12-24, offline: it is the "Credit Trade" button of
+      the Shopping Mall, visible in ENGDlgDatabase.xml; the curve's 2nd number is the amount, the 4th the price, as sent
 - [ ] Requests Game.dll can send that have no handler (`senders.py <Game.dll> missing`), 80. They get the generic zeroed
       reply. Not known which ones the client's windows really send. By catalog:
       10: 10002; 11: 11100; 13: 13005 13010 13032 13039 13045 13047 13052; 14: 14034 14035 14036 14060 14061;

@@ -2968,8 +2968,8 @@ class Session:
 
     def on_market_curve(self, msg):
         """(36,36008) the last day by hour, (36,36009) the last month by day. Reply (0x10551ad0): u32 n | n x (u32 | u32 | u32
-        | u32 | str time). The window draws the 2nd and the 4th number; that they are credits and price is a guess. It
-        writes the day at "00:00:00", the month at day 01."""
+        | u32 | str time). The window draws the 2nd as bars ("Dealing Amount", left) and the 4th as a line ("Price",
+        right). It writes the day at "00:00:00", the month at day 01."""
         rows = MARKET.curve(3600, 24) if msg.type == 36008 else MARKET.curve(86400, 30)
         self.reply(msg, struct.pack("<I", len(rows)) + b"".join(
             struct.pack("<4I", *(min(v, 0x7FFFFFFF) for v in row[:4])) + wstr(row[4]) for row in rows))
@@ -3303,7 +3303,7 @@ class Session:
         to = None
         if receiver:
             to = STORE.id_of_name(receiver)
-            error = gift_error(cid, to)
+            error = gift_error(cid, to, field)
             if error:
                 log(f"{self.addr} gift refused: cid={cid} to={receiver[:32]!r} goods={gid} ({error})")
                 return self.reply(msg, b"", result=error)
@@ -6417,13 +6417,17 @@ def nation_of(cid):
     return nation if nation in NATIONS else 0
 
 
-def gift_error(cid, to):
-    """Why character cid may not give character `to` (None: no such name) something from the shop, or 0. A character
-    with no rank yet gives nothing: new ones start with Crystal, so throwaway ones would feed a main one."""
+def gift_error(cid, to, field):
+    """Why character cid may not give character `to` (None: no such name) something from the shop sold for field, or 0.
+    The client offers gifts of Credit goods only (CGoodsListControl draws the gift icon when the Crystal price is -1),
+    so a request for anything else is not from it. A character with no rank yet gives nothing: new ones start with
+    Credit, so throwaway ones would feed a main one."""
     if to is None or STORE.by_id(to) is None:
         return 24501  # "Do not find the character."
     if to == cid:
         return 0
+    if field != "points":
+        return 24006  # "Such item can not be presented."
     if rank_for(STORE.stats(cid).get("honor", 0)) < GIFT_RANK:
         return 24012  # "Rank is not enough."
     if cid in STORE.contacts(to, "blocked"):

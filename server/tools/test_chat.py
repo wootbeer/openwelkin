@@ -292,7 +292,7 @@ async def scenario():
     def buying(cid, goods, receiver=""):
         return struct.pack("<I", cid) + ls.wstr(receiver) + struct.pack("<BI", 1, goods)
 
-    r = await amy.request(24, 24021, buying(amy_id, 1, "ben"))
+    r = await amy.request(24, 24021, buying(amy_id, len(ls.SHOP), "ben"))  # the last goods are sold for Credit
     check("no gift from a character with no rank (test_login.py has the rest)", r.result == 24012)
 
     # --- equipping (Warehouse drag and drop) ---

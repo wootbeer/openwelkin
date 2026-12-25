@@ -782,7 +782,7 @@ goods record = str name | u32 item id | u8 | str | str | u8 | u32 | u32 | u32 pi
 
 *C→S · partial*
 
-A gift card's code, typed in the shop, the warehouse or the lobby ("Please enter the gift card."). Read from Game.dll 2026-12-23. Request: `u32 character id | str code`. Reply on result 0: `str`, shown under "Gift card exchange success.". Error texts: 54001 no such card, 54002 used, 54003 deleted, 54005 once per account, 54006 bound to an account, 54007 nothing on it, 59999 unknown.
+A gift card's code, typed in the shop, the warehouse or the lobby ("Please enter the gift card."). Read from Game.dll 2026-12-23. Request: `u32 character id | str code`; the input window takes 30 characters. Reply on result 0: `str`, shown under "Gift card exchange success.". Error texts: 54001 no such card, 54002 used, 54003 deleted, 54005 once per account, 54006 bound to an account, 54007 nothing on it, 59999 unknown.
 
 <a name="m-36-36001"></a>
 #### AddSellOrBuyOrder `(36,36001)`
@@ -851,7 +851,7 @@ The price curve of a day; (36,36009) is the same for a month. No fields. Reply, 
 u32 count | count x ( u32 | u32 | u32 | u32 | str "YYYY-MM-DD hh:mm:ss" )
 ```
 
-The window draws the 2nd and the 4th number. That they are credits and price is a guess. It writes the day at 00:00:00, and in the month curve the month at day 01.
+The window draws the 2nd number as bars ("Dealing Amount", scale on the left) and the 4th as a line ("Price", scale on the right); the other two are not drawn. It writes the day at 00:00:00, and in the month curve the month at day 01.
 
 <a name="m-36-36010"></a>
 #### GetLastBargaionMoneyPrice `(36,36010)`
@@ -869,7 +869,7 @@ No fields. Reply: `u32`, the price of the last trade.
 u32 character id | str receiver | u8 1 Crystal, 2 Credit | u32 goods id
 ```
 
-The receiver is empty when you buy for yourself; the buy window can also take another character's name, a gift (read from Game.dll 0x106adb10, not tried in game). The reply has no body. Result 0 = bought; the client then asks for money (24019) and items again. Any other result shows that error text.
+The receiver is empty when you buy for yourself; the buy window can also take another character's name, a gift (read from Game.dll 0x106adb10, not tried in game). Every shop item has a buy icon at its bottom right; items sold for Credit (crystal price -1) also have a gift icon left of it, which opens the same window with a "Receiver:" box. With client type 10102 the name must have 6 to 20 characters, else 2 to 6; the client shows its own text otherwise. The reply has no body. Result 0 = bought; the client then asks for money (24019) and items again. Any other result shows that error text.
 
 <a name="m-24-24011"></a>
 #### GS\_RequestMyGoods `(24,24011)`
